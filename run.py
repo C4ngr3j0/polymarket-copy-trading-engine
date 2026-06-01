@@ -29,14 +29,16 @@ def run_cycle(client: PolyClient, s) -> None:
 
     # Target's total position value (same sum strategy.compute_plan uses for weighting),
     # and the scaling factor = how much of the target's book each $1 maps to in mine.
+    # Pre-format with f-strings: %-style logging does not support the ',' thousands flag.
     target_value = sum(p.current_value for p in target)
+    target_value_str = f"{target_value:,.2f}"
     scale = f"{bankroll / target_value:.6f}" if target_value > 0 else "n/a"
 
     capped = " (CAPPED by MAX_BANKROLL_USD)" if raw_bankroll > s.max_bankroll_usd else ""
     log.info(
-        "Cycle: target=%d positions | me=%d positions | target value $%,.2f | "
+        "Cycle: target=%d positions | me=%d positions | target value $%s | "
         "cash $%.2f | bankroll $%.2f%s | scale %s",
-        len(target), len(mine), target_value, cash, bankroll, capped, scale,
+        len(target), len(mine), target_value_str, cash, bankroll, capped, scale,
     )
 
     # 3-5. compute the plan
