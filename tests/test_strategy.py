@@ -1,0 +1,139 @@
+"""
+Unit tests for the network-free core: gap math, order-book walk, resolved filter.
+Run with:  python -m pytest -q
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src import gates, strategy
+from src.data_api import Position
+
+
+def pos(asset, value, *, size=None, cur=0.5, redeemable=False, end="", title="M", out="Yes"):
+    return Position(
+        asset=asset, condition_id="c_" + asset,
+        size=size if size is not None else (value / cur if cur else 0),
+        avg_price=cur, cur_price=cur, current_value=value,
+        outcome=out, title=title, end_date=end, redeemable=redeemable, raw={},
+    )
+
+
+HI, LO = 0.98, 0.02
+
+
+# ---- is_tradeable -----------------------------------------------------------
+def test_is_tradeable_live():
+    assert gates.is_tradeable(0.5, False, "", price_high=HI, price_low=LO) is True
+
+
+def test_is_tradeable_redeemable_blocked():
+    assert gates.is_tradeable(0.5, True, "", price_high=HI, price_low=LO) is False
+
+
+def test_is_tradeable_extreme_prices_blocked():
+    assert gates.is_tradeable(0.99, False, "", price_high=HI, price_low=LO) is False
+    assert gates.is_tradeable(0.01, False, "", price_high=HI, price_low=LO) is False
+    # exactly at the boundary counts as decided
+    assert gates.is_tradeable(0.98, False, "", price_high=HI, price_low=LO) is False
+    assert gates.is_tradeable(0.02, False, "", price_high=HI, price_low=LO) is False
+
+
+def test_is_tradeable_ignores_enddate():
+    # endDate is metadata only — a live, non-redeemable, mid-priced market on its
+    # nominal end date (game day) must still be tradeable. Regression test for the
+    # bug where date-only endDates marked live markets "expired" all day.
+    assert gates.is_tradeable(0.5, False, "2026-05-31",
+                              price_high=HI, price_low=LO) is True
+    assert gates.is_tradeable(0.575, False, "2000-01-01T00:00:00Z",
+                              price_high=HI, price_low=LO) is True
+
+
+# ---- estimate_avg_fill ------------------------------------------------------
+def test_avg_fill_single_level():
+    # $5 at 0.50 -> 10 shares, avg 0.50
+    est = gates.estimate_avg_fill([(0.50, 100)], 5.0)
+    assert round(est.avg_price, 4) == 0.50
+    assert est.fully_filled
+
+
+def test_avg_fill_walks_multiple_levels():
+    # level1: 0.40 x 10 shares = $4 ; then 0.50 for the remaining $6 -> 12 shares
+    # total shares = 10 + 12 = 22 ; spent $10 ; avg = 10/22
+    est = gates.estimate_avg_fill([(0.40, 10), (0.50, 1000)], 10.0)
+    assert round(est.avg_price, 4) == round(10.0 / 22.0, 4)
+    assert est.fully_filled
+
+
+def test_avg_fill_insufficient_liquidity():
+    est = gates.estimate_avg_fill([(0.40, 10)], 100.0)  # only $4 available
+    assert not est.fully_filled
+    assert round(est.filled_usd, 2) == 4.0
+
+
+# ---- compute_plan: open / add / trim / close / resolved ---------------------
+def base_inputs(target, mine, bankroll=100.0):
+    return strategy.PlanInputs(
+        target_positions=target, my_positions=mine, my_bankroll=bankroll,
+        min_order_usd=1.0, max_per_trade_usd=50.0, price_high=HI, price_low=LO,
+    )
+
+
+def kinds_for(plan, asset):
+    return [d for d in plan if d.token_id == asset]
+
+
+def test_open_new_position_is_buy():
+    # target 100% in asset A; I hold nothing; bankroll 100 -> want $100, gap +100
+    plan = strategy.compute_plan(base_inputs([pos("A", 1000)], []))
+    d = kinds_for(plan, "A")[0]
+    assert d.kind == strategy.BUY
+    assert round(d.usd, 2) == 50.0  # capped by max_per_trade_usd
+
+
+def test_add_to_existing_is_buy():
+    # target all in A; I already hold $30 of A; want $100 -> gap +70 -> capped 50
+    plan = strategy.compute_plan(base_inputs([pos("A", 1000)], [pos("A", 30)]))
+    d = kinds_for(plan, "A")[0]
+    assert d.kind == strategy.BUY
+
+
+def test_overweight_is_trim_sell():
+    # target all in A; I hold $80 of A; want $100... that's still a buy. Make me overweight:
+    # target splits A/B 50/50 so want $50 in A; I hold $90 -> gap -40 -> SELL
+    plan = strategy.compute_plan(base_inputs([pos("A", 500), pos("B", 500)],
+                                             [pos("A", 90)]))
+    d = kinds_for(plan, "A")[0]
+    assert d.kind == strategy.SELL
+    assert d.shares > 0
+
+
+def test_small_gap_is_noop():
+    # want $50 in A, hold $49.5 -> gap $0.50 < min $1 -> NOOP
+    plan = strategy.compute_plan(base_inputs([pos("A", 500), pos("B", 500)],
+                                             [pos("A", 49.5)]))
+    d = kinds_for(plan, "A")[0]
+    assert d.kind == strategy.NOOP
+
+
+def test_target_resolved_is_skipped_not_traded():
+    plan = strategy.compute_plan(base_inputs([pos("A", 1000, redeemable=True)], []))
+    d = kinds_for(plan, "A")[0]
+    assert d.kind == strategy.SKIP
+
+
+def test_exit_live_market_is_sell():
+    # target holds nothing in B; I hold $40 of B in a LIVE market -> mirror full exit
+    plan = strategy.compute_plan(base_inputs([pos("A", 1000)], [pos("B", 40, cur=0.5)]))
+    d = kinds_for(plan, "B")[0]
+    assert d.kind == strategy.SELL
+
+
+def test_exit_resolved_market_is_held_for_redemption():
+    # I hold a resolved position the target no longer shows -> HOLD, never fire-sale
+    plan = strategy.compute_plan(
+        base_inputs([pos("A", 1000)], [pos("B", 40, cur=0.001, redeemable=True)])
+    )
+    d = kinds_for(plan, "B")[0]
+    assert d.kind == strategy.HOLD_REDEEM

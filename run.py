@@ -1,0 +1,133 @@
+"""
+run.py — entrypoint. Polls the target wallet and syncs my holdings to match,
+scaled by portfolio weight to my live bankroll.
+
+Start here:  python run.py
+Keep DRY_RUN = True (config.py) until you've watched a few cycles and trust the output.
+"""
+from __future__ import annotations
+
+import time
+
+from src.settings import load_settings, ConfigError
+from src.logsetup import get_logger
+from src.data_api import fetch_positions
+from src.polymarket import PolyClient, AuthError, BUY, SELL
+from src import strategy, gates
+
+log = get_logger()
+
+
+def run_cycle(client: PolyClient, s) -> None:
+    # 1. target positions
+    target = fetch_positions(s.data_api, s.target_wallet)
+    # 2. my positions + cash -> live bankroll (capped by permanent circuit breaker)
+    mine = fetch_positions(s.data_api, s.funder)
+    cash = client.get_cash_balance()
+    raw_bankroll = cash + sum(p.current_value for p in mine)
+    bankroll = min(raw_bankroll, s.max_bankroll_usd)
+
+    # Target's total position value (same sum strategy.compute_plan uses for weighting),
+    # and the scaling factor = how much of the target's book each $1 maps to in mine.
+    target_value = sum(p.current_value for p in target)
+    scale = f"{bankroll / target_value:.6f}" if target_value > 0 else "n/a"
+
+    capped = " (CAPPED by MAX_BANKROLL_USD)" if raw_bankroll > s.max_bankroll_usd else ""
+    log.info(
+        "Cycle: target=%d positions | me=%d positions | target value $%,.2f | "
+        "cash $%.2f | bankroll $%.2f%s | scale %s",
+        len(target), len(mine), target_value, cash, bankroll, capped, scale,
+    )
+
+    # 3-5. compute the plan
+    plan = strategy.compute_plan(strategy.PlanInputs(
+        target_positions=target,
+        my_positions=mine,
+        my_bankroll=bankroll,
+        min_order_usd=s.min_order_usd,
+        max_per_trade_usd=s.max_per_trade_usd,
+        price_high=s.resolved_price_high,
+        price_low=s.resolved_price_low,
+    ))
+
+    for d in plan:
+        if d.kind == strategy.BUY:
+            _handle_buy(client, s, d)
+        elif d.kind == strategy.SELL:
+            _handle_sell(client, d)
+        else:
+            # SKIP / NOOP / HOLD_REDEEM — informational only
+            log.info("%-5s %s [%s] — %s", d.kind, _short(d.title), d.outcome, d.reason)
+
+
+def _handle_buy(client: PolyClient, s, d) -> None:
+    # Entry-price gate: estimate avg fill over the book and compare to curPrice*(1+X).
+    asks = client.get_asks(d.token_id)
+    est = gates.estimate_avg_fill(asks, d.usd)
+    ceiling = d.cur_price * (1 + s.entry_slippage_x)
+
+    if est.filled_shares <= 0:
+        log.info("SKIP  BUY %s [%s] — empty/at-extreme book, no liquidity",
+                 _short(d.title), d.outcome)
+        return
+    if est.avg_price > ceiling:
+        log.info(
+            "SKIP  BUY %s [%s] — est avg fill %.4f > %.4f (cur %.4f * (1+%.2f))",
+            _short(d.title), d.outcome, est.avg_price, ceiling, d.cur_price,
+            s.entry_slippage_x,
+        )
+        return
+
+    log.info("BUY   %s [%s] — $%.2f (est avg %.4f) — %s",
+             _short(d.title), d.outcome, d.usd, est.avg_price, d.reason)
+    client.place_market_order(token_id=d.token_id, side=BUY, amount=d.usd,
+                              label=f"{_short(d.title)} [{d.outcome}]")
+
+
+def _handle_sell(client: PolyClient, d) -> None:
+    if d.shares <= 0:
+        log.info("NOOP  SELL %s [%s] — nothing to sell", _short(d.title), d.outcome)
+        return
+    log.info("SELL  %s [%s] — %.4f shares — %s",
+             _short(d.title), d.outcome, d.shares, d.reason)
+    client.place_market_order(token_id=d.token_id, side=SELL, amount=d.shares,
+                              label=f"{_short(d.title)} [{d.outcome}]")
+
+
+def _short(title: str, n: int = 48) -> str:
+    return title if len(title) <= n else title[: n - 1] + "…"
+
+
+def main() -> None:
+    try:
+        s = load_settings()
+    except ConfigError as e:
+        log.error("Startup blocked.\n%s", e)
+        raise SystemExit(1)
+
+    mode = "DRY-RUN (no real orders)" if s.dry_run else "LIVE TRADING (real money)"
+    log.info("Starting copy-trader — %s | target %s | poll %ds",
+             mode, s.target_wallet, s.poll_interval_sec)
+
+    try:
+        client = PolyClient(s)
+    except AuthError as e:
+        log.error("Authentication failed — see message below. This may be a hard "
+                  "blocker for email/Magic accounts.\n%s", e)
+        raise SystemExit(2)
+
+    while True:
+        try:
+            run_cycle(client, s)
+        except AuthError:
+            # Order/auth failure mid-run: do not silently retry forever.
+            log.exception("Auth/order failure during cycle — stopping so it isn't masked.")
+            raise SystemExit(3)
+        except Exception:  # noqa: BLE001 - one bad cycle shouldn't kill the loop
+            log.exception("Cycle failed (transient?) — continuing to next poll.")
+
+        time.sleep(s.poll_interval_sec)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,15 @@
+# Secrets — NEVER commit
+.env
+
+# Python
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Logs / runtime state
+*.log
+logs/
+.creds_cache.json

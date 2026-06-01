@@ -1,0 +1,11 @@
+# Polymarket CLOB trading client (orders, order book, balances, signing)
+py-clob-client>=0.17
+
+# Public Data API calls (target & own positions)
+requests>=2.31
+
+# Load secrets from .env
+python-dotenv>=1.0
+
+# Tests (optional; only needed to run `pytest`)
+pytest>=8.0
