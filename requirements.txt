@@ -1,5 +1,8 @@
-# Polymarket CLOB trading client (orders, order book, balances, signing)
-py-clob-client>=0.17
+# Polymarket CLOB V2 trading client (orders, order book, balances, signing).
+# NOTE: the old v1 `py-clob-client` signs EIP-712 domain version "1", which the
+# CLOB V2 server (migrated 2026-04-28) rejects with `order_version_mismatch`.
+# v2 is the supported package and auto-retries on version bumps.
+py-clob-client-v2>=1.0.1
 
 # Public Data API calls (target & own positions)
 requests>=2.31

@@ -1,38 +1,51 @@
 """
-polymarket.py — thin wrapper around py-clob-client.
+polymarket.py — thin wrapper around py-clob-client-v2 (Polymarket CLOB V2).
+
+Migrated from the archived v1 `py-clob-client` (which signed orders with EIP-712
+domain version "1"). Polymarket migrated the exchange to CLOB V2 on 2026-04-28 and the
+server now rejects v1-signed orders with `order_version_mismatch`. The V2 SDK signs the
+correct version and `create_and_post_market_order` additionally auto-retries on a
+version bump, so this is the supported path going forward.
 
 Responsibilities:
-  - authenticate (fail LOUDLY on Magic/email API-key registration problems),
+  - authenticate (fail LOUDLY if API-key derivation is not supported for this account),
   - read my USDC cash balance,
   - read the order book asks for the slippage gate,
   - place market orders (honouring DRY_RUN).
 
-We deliberately do NOT reimplement signing / order building — that all lives in
-py-clob-client.
+We deliberately do NOT reimplement signing / order building — that all lives in the SDK.
+
+Public interface is unchanged from the v1 wrapper: PolyClient, OrderResult, AuthError,
+and the BUY/SELL string constants, so run.py / strategy.py need no changes.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from py_clob_client.client import ClobClient
-from py_clob_client.clob_types import (
+from py_clob_client_v2 import (
+    ClobClient,
     ApiCreds,
-    BalanceAllowanceParams,
     AssetType,
+    BalanceAllowanceParams,
     MarketOrderArgs,
     OrderType,
+    Side,
 )
-from py_clob_client.order_builder.constants import BUY, SELL
 
 from .settings import Settings
 from .logsetup import get_logger
 
 log = get_logger()
 
+# Public side constants (strings), kept for call-site compatibility with the v1 wrapper.
+BUY = "BUY"
+SELL = "SELL"
+
 
 class AuthError(Exception):
-    """Raised when API-key registration / auth fails. This is often a hard blocker
-    on Magic/email accounts — we surface it loudly rather than retrying."""
+    """Raised when API-key derivation or order placement fails. Surfaced loudly so a
+    blocker (e.g. an account that can't trade via API, or a genuine order rejection) is
+    never masked or blindly retried."""
 
 
 @dataclass
@@ -47,9 +60,9 @@ class PolyClient:
     def __init__(self, settings: Settings):
         self.s = settings
         self.client = ClobClient(
-            settings.clob_host,
-            key=settings.private_key,
+            host=settings.clob_host,
             chain_id=settings.chain_id,
+            key=settings.private_key,
             signature_type=settings.signature_type,
             funder=settings.funder,
         )
@@ -57,57 +70,52 @@ class PolyClient:
 
     # -- auth ---------------------------------------------------------------
     def _authenticate(self) -> None:
-        """Derive L2 API creds and attach them. Fail loudly on Magic/email issues."""
+        """Derive L2 API creds and attach them. Fail loudly if the account can't."""
         try:
-            creds = self.client.create_or_derive_api_creds()
+            creds = self.client.create_or_derive_api_key()
         except Exception as e:  # noqa: BLE001
             raise AuthError(
                 "Failed to create/derive Polymarket API credentials.\n"
-                "This commonly happens on EMAIL / MAGIC (Google) accounts, where "
-                "programmatic order placement may not be supported.\n"
-                "ACTION: verify you exported the correct private key from Polymarket "
-                "settings, that PK_FUNDER is your proxy/deposit address, and that the "
-                "account can trade via API at all.\n"
+                "This can happen on some EMAIL / MAGIC (Google) accounts where API "
+                "trading is not enabled.\n"
+                "ACTION: verify PK_PRIVATE_KEY was exported from Polymarket settings, "
+                "that PK_FUNDER is your proxy/deposit address, and that the account can "
+                "trade via API.\n"
                 f"Underlying error: {e!r}"
             ) from e
 
-        self.client.set_api_creds(self._as_api_creds(creds))
-        log.info("Authenticated with Polymarket CLOB (signature_type=%s, funder=%s).",
+        self.client.set_api_creds(creds)
+        log.info("Authenticated with Polymarket CLOB V2 (signature_type=%s, funder=%s).",
                  self.s.signature_type, self.s.funder)
-
-    @staticmethod
-    def _as_api_creds(creds) -> ApiCreds:
-        if isinstance(creds, ApiCreds):
-            return creds
-        # Some client versions return a dict.
-        return ApiCreds(
-            api_key=creds["apiKey"] if "apiKey" in creds else creds["api_key"],
-            api_secret=creds["secret"] if "secret" in creds else creds["api_secret"],
-            api_passphrase=creds["passphrase"] if "passphrase" in creds
-            else creds["api_passphrase"],
-        )
 
     # -- reads --------------------------------------------------------------
     def get_cash_balance(self) -> float:
         """Return USDC collateral balance in dollars."""
         params = BalanceAllowanceParams(asset_type=AssetType.COLLATERAL)
         resp = self.client.get_balance_allowance(params)
+        # V2 returns {"balance": "<base units>", "allowances": {...}}; USDC has 6 decimals.
         raw = resp.get("balance", 0) if isinstance(resp, dict) else getattr(resp, "balance", 0)
-        # USDC has 6 decimals; the API returns base units.
         try:
             return float(raw) / 1_000_000.0
         except (TypeError, ValueError):
             return 0.0
 
     def get_asks(self, token_id: str) -> list[tuple[float, float]]:
-        """Return the ask side as (price, size) tuples for the slippage gate."""
+        """Return the ask side as (price, size) float tuples for the slippage gate.
+
+        V2 order book is a dict with `asks` as a list of {"price","size"} string dicts.
+        `gates.estimate_avg_fill` sorts internally, so ordering here doesn't matter.
+        """
         book = self.client.get_order_book(token_id)
-        asks = getattr(book, "asks", None) or []
+        asks = book.get("asks") if isinstance(book, dict) else getattr(book, "asks", None)
         out: list[tuple[float, float]] = []
-        for level in asks:
+        for level in asks or []:
             try:
-                out.append((float(level.price), float(level.size)))
-            except (AttributeError, TypeError, ValueError):
+                if isinstance(level, dict):
+                    out.append((float(level["price"]), float(level["size"])))
+                else:  # tolerate object-style levels just in case
+                    out.append((float(level.price), float(level.size)))
+            except (AttributeError, KeyError, TypeError, ValueError):
                 continue
         return out
 
@@ -116,35 +124,41 @@ class PolyClient:
         self, *, token_id: str, side: str, amount: float, label: str = ""
     ) -> OrderResult:
         """
-        Place a FOK market order.
+        Place a market order via the V2 SDK.
 
-        side == BUY  -> `amount` is USDC to spend.
-        side == SELL -> `amount` is shares to sell.
+        side == BUY  -> `amount` is USDC to spend; order type FOK (all-or-nothing fill).
+        side == SELL -> `amount` is shares to sell; order type FAK (fill what's available,
+                        cancel the rest — better for exits than rejecting the whole order).
         Honors DRY_RUN: when on, logs intent and places nothing.
+        Tick size and neg_risk are auto-resolved by the SDK (options left None).
         """
         amt = round(float(amount), 2)
-        verb = "BUY" if side == BUY else "SELL"
-        unit = "USDC" if side == BUY else "shares"
+        is_buy = side == BUY
+        verb = "BUY" if is_buy else "SELL"
+        unit = "USDC" if is_buy else "shares"
 
         if self.s.dry_run:
             log.info("[DRY-RUN] would %s %.2f %s — %s", verb, amt, unit, label)
             return OrderResult(placed=False, dry_run=True, success=True,
                                detail="dry-run: not sent")
 
+        sdk_side = Side.BUY if is_buy else Side.SELL
+        order_type = OrderType.FOK if is_buy else OrderType.FAK
+
         try:
             order_args = MarketOrderArgs(
-                token_id=token_id, amount=amt, side=side, order_type=OrderType.FOK,
+                token_id=token_id, amount=amt, side=sdk_side, order_type=order_type,
             )
-            signed = self.client.create_market_order(order_args)
-            resp = self.client.post_order(signed, OrderType.FOK)
+            resp = self.client.create_and_post_market_order(
+                order_args=order_args, options=None, order_type=order_type,
+            )
         except Exception as e:  # noqa: BLE001
-            # First real order on a Magic/email account is the other classic failure
-            # point — make it loud and stop the caller from blind-retrying.
             raise AuthError(
                 f"Order placement failed for {verb} {amt} {unit} ({label}).\n"
-                "If this is an email/Magic account, programmatic order placement may "
-                "not be supported. Do NOT keep retrying until this is understood.\n"
-                f"Underlying error: {e!r}"
+                f"Underlying error: {e!r}\n"
+                "The agent stops here rather than blindly retrying — inspect the error "
+                "above (e.g. insufficient balance, market closed, or an API-trading "
+                "restriction on this account) before re-running."
             ) from e
 
         ok = bool(resp.get("success", True)) if isinstance(resp, dict) else True
@@ -152,5 +166,5 @@ class PolyClient:
         return OrderResult(placed=True, dry_run=False, success=ok, detail=str(resp))
 
 
-# Re-export side constants for callers/tests.
+# Re-export for callers/tests.
 __all__ = ["PolyClient", "OrderResult", "AuthError", "BUY", "SELL"]
