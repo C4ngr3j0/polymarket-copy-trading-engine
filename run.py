@@ -2,11 +2,19 @@
 run.py — entrypoint. Polls the target wallet and syncs my holdings to match,
 scaled by portfolio weight to my live bankroll.
 
-Start here:  python run.py
+Two run modes:
+  python run.py          forever-loop (do a cycle, sleep POLL_INTERVAL_SEC, repeat).
+                         Best for local watching/testing.
+  python run.py --once   do exactly one cycle then exit. Used by the cron wrapper on
+                         the server — cron re-runs it each minute, so there is no
+                         long-lived process to babysit. A failed run exits non-zero so
+                         the wrapper can fire a Telegram alert.
+
 Keep DRY_RUN = True (config.py) until you've watched a few cycles and trust the output.
 """
 from __future__ import annotations
 
+import sys
 import time
 
 from src.settings import load_settings, ConfigError
@@ -101,6 +109,8 @@ def _short(title: str, n: int = 48) -> str:
 
 
 def main() -> None:
+    once = "--once" in sys.argv[1:]
+
     try:
         s = load_settings()
     except ConfigError as e:
@@ -108,9 +118,22 @@ def main() -> None:
         raise SystemExit(1)
 
     mode = "DRY-RUN (no real orders)" if s.dry_run else "LIVE TRADING (real money)"
-    log.info("Starting copy-trader — %s | target %s | poll %ds",
-             mode, s.target_wallet, s.poll_interval_sec)
+    log.info("Starting copy-trader [%s] — %s | target %s | %s",
+             s.bot_label, mode, s.target_wallet,
+             "single cycle (--once)" if once else f"poll {s.poll_interval_sec}s")
 
+    # --- one-shot mode (cron): one cycle, any failure -> non-zero exit for the wrapper ---
+    if once:
+        try:
+            client = PolyClient(s)
+            run_cycle(client, s)
+        except Exception:  # noqa: BLE001
+            log.exception("Run failed (--once) — exiting non-zero so the cron wrapper alerts.")
+            raise SystemExit(1)
+        log.info("Single cycle complete.")
+        return
+
+    # --- forever-loop mode (local) ---
     try:
         client = PolyClient(s)
     except AuthError as e:
