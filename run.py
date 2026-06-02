@@ -60,14 +60,31 @@ def run_cycle(client: PolyClient, s) -> None:
         price_low=s.resolved_price_low,
     ))
 
+    # Actions (BUY/SELL) are logged in full by their handlers. The "quiet" categories
+    # (resolved-skips, below-min NOOPs, holds) are only summarised — for a large target
+    # these can be hundreds of lines per cycle and would flood the logs.
+    skipped = noop = held = 0
     for d in plan:
         if d.kind == strategy.BUY:
             _handle_buy(client, s, d)
         elif d.kind == strategy.SELL:
             _handle_sell(client, d)
-        else:
-            # SKIP / NOOP / HOLD_REDEEM — informational only
-            log.info("%-5s %s [%s] — %s", d.kind, _short(d.title), d.outcome, d.reason)
+        elif d.kind == strategy.SKIP:
+            skipped += 1
+        elif d.kind == strategy.NOOP:
+            noop += 1
+        elif d.kind == strategy.HOLD_REDEEM:
+            held += 1
+
+    quiet = []
+    if skipped:
+        quiet.append(f"{skipped} skipped (resolved/decided)")
+    if noop:
+        quiet.append(f"{noop} below min-order")
+    if held:
+        quiet.append(f"{held} held for redemption")
+    if quiet:
+        log.info("No action: %s", " | ".join(quiet))
 
 
 def _handle_buy(client: PolyClient, s, d) -> None:
