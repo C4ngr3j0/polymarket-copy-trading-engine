@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src import gates, strategy
 from src.data_api import Position
+from src.polymarket import floor_2dp
 
 
 def pos(asset, value, *, size=None, cur=0.5, redeemable=False, end="", title="M", out="Yes"):
@@ -128,6 +129,16 @@ def test_exit_live_market_is_sell():
     plan = strategy.compute_plan(base_inputs([pos("A", 1000)], [pos("B", 40, cur=0.5)]))
     d = kinds_for(plan, "B")[0]
     assert d.kind == strategy.SELL
+
+
+def test_floor_2dp_never_rounds_up():
+    # Regression for the live crash: round(56.81818, 2) -> 56.82 > shares held -> rejected.
+    assert floor_2dp(56.81818) == 56.81          # must round DOWN, not to 56.82
+    assert floor_2dp(1.199) == 1.19
+    assert floor_2dp(25.0) == 25.0               # exact value unchanged
+    assert floor_2dp(2500 / 100) == 25.0         # no float-precision drift to 24.99
+    assert floor_2dp(0.009) == 0.0               # sub-cent dust -> 0 (caller skips it)
+    assert floor_2dp(56.82) == 56.82             # already 2dp stays put
 
 
 def test_exit_resolved_market_is_held_for_redemption():

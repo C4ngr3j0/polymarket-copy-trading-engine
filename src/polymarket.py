@@ -21,6 +21,7 @@ and the BUY/SELL string constants, so run.py / strategy.py need no changes.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal, ROUND_DOWN
 
 from py_clob_client_v2 import (
     ClobClient,
@@ -40,6 +41,17 @@ log = get_logger()
 # Public side constants (strings), kept for call-site compatibility with the v1 wrapper.
 BUY = "BUY"
 SELL = "SELL"
+
+
+def floor_2dp(amount: float) -> float:
+    """Round an order amount DOWN to 2 decimals using exact decimal math.
+
+    Critical for SELLs: rounding to nearest can round UP and exceed the shares you
+    actually hold, which Polymarket rejects with "not enough balance / allowance".
+    Rounding down is also correct for BUYs (never spend more USDC than intended).
+    Polymarket market orders accept 2-decimal amounts; any sub-cent remainder is dust.
+    """
+    return float(Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_DOWN))
 
 
 class AuthError(Exception):
@@ -132,10 +144,17 @@ class PolyClient:
         Honors DRY_RUN: when on, logs intent and places nothing.
         Tick size and neg_risk are auto-resolved by the SDK (options left None).
         """
-        amt = round(float(amount), 2)
+        # Round DOWN to 2 dp: never sell more shares than held / spend more USDC than meant.
+        amt = floor_2dp(amount)
         is_buy = side == BUY
         verb = "BUY" if is_buy else "SELL"
         unit = "USDC" if is_buy else "shares"
+
+        if amt <= 0:
+            log.info("SKIP  %s %s — amount %.4f rounds down to 0 (dust, nothing to do)",
+                     verb, label, float(amount))
+            return OrderResult(placed=False, dry_run=self.s.dry_run, success=True,
+                               detail="amount rounds to 0 (dust)")
 
         if self.s.dry_run:
             log.info("[DRY-RUN] would %s %.2f %s — %s", verb, amt, unit, label)
