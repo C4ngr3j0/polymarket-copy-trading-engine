@@ -48,6 +48,22 @@ class FillEstimate:
     fully_filled: bool      # whether the whole requested USD could be filled
 
 
+def midpoint(asks: list[tuple[float, float]],
+             bids: list[tuple[float, float]]) -> float | None:
+    """Live mid-market price from the order book = (best_bid + best_ask) / 2.
+
+    This is the correct reference for the slippage gate: it comes from the SAME venue
+    the order executes against (the CLOB book), unlike the Data API's position price
+    which can diverge wildly (e.g. report 0.74 while the book mid is 0.625). Falls back
+    to whichever side exists if the book is one-sided; returns None if the book is empty.
+    """
+    best_ask = min((p for p, s in asks if p > 0 and s > 0), default=None)
+    best_bid = max((p for p, s in bids if p > 0 and s > 0), default=None)
+    if best_ask is not None and best_bid is not None:
+        return (best_ask + best_bid) / 2.0
+    return best_ask if best_ask is not None else best_bid
+
+
 def estimate_avg_fill(asks: list[tuple[float, float]], usd_to_spend: float) -> FillEstimate:
     """
     Walk the asks (each a (price, size) tuple) cheapest-first and estimate the average

@@ -112,16 +112,22 @@ class PolyClient:
         except (TypeError, ValueError):
             return 0.0
 
-    def get_asks(self, token_id: str) -> list[tuple[float, float]]:
-        """Return the ask side as (price, size) float tuples for the slippage gate.
+    def get_book(self, token_id: str) -> tuple[list[tuple[float, float]],
+                                                list[tuple[float, float]]]:
+        """Return (asks, bids), each as (price, size) float tuples, from one API call.
 
-        V2 order book is a dict with `asks` as a list of {"price","size"} string dicts.
+        Used for the slippage gate: `asks` for the fill estimate, and `bids`+`asks`
+        for the live midpoint reference (the price the order ACTUALLY executes against).
         `gates.estimate_avg_fill` sorts internally, so ordering here doesn't matter.
         """
         book = self.client.get_order_book(token_id)
-        asks = book.get("asks") if isinstance(book, dict) else getattr(book, "asks", None)
+        return self._levels(book, "asks"), self._levels(book, "bids")
+
+    @staticmethod
+    def _levels(book, side: str) -> list[tuple[float, float]]:
+        levels = book.get(side) if isinstance(book, dict) else getattr(book, side, None)
         out: list[tuple[float, float]] = []
-        for level in asks or []:
+        for level in levels or []:
             try:
                 if isinstance(level, dict):
                     out.append((float(level["price"]), float(level["size"])))

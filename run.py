@@ -88,25 +88,33 @@ def run_cycle(client: PolyClient, s) -> None:
 
 
 def _handle_buy(client: PolyClient, s, d) -> None:
-    # Entry-price gate: estimate avg fill over the book and compare to curPrice*(1+X).
-    asks = client.get_asks(d.token_id)
+    # Entry-price gate: estimate the average fill over the LIVE book and compare it to
+    # the LIVE midpoint * (1 + X). The reference must come from the order book (where the
+    # order executes), NOT the Data API position price (d.cur_price), which can diverge.
+    asks, bids = client.get_book(d.token_id)
     est = gates.estimate_avg_fill(asks, d.usd)
-    ceiling = d.cur_price * (1 + s.entry_slippage_x)
 
     if est.filled_shares <= 0:
         log.info("SKIP  BUY %s [%s] — empty/at-extreme book, no liquidity",
                  _short(d.title), d.outcome)
         return
+
+    ref = gates.midpoint(asks, bids)
+    if ref is None or ref <= 0:
+        log.info("SKIP  BUY %s [%s] — no live reference price (book one-sided/empty)",
+                 _short(d.title), d.outcome)
+        return
+
+    ceiling = ref * (1 + s.entry_slippage_x)
     if est.avg_price > ceiling:
         log.info(
-            "SKIP  BUY %s [%s] — est avg fill %.4f > %.4f (cur %.4f * (1+%.2f))",
-            _short(d.title), d.outcome, est.avg_price, ceiling, d.cur_price,
-            s.entry_slippage_x,
+            "SKIP  BUY %s [%s] — est avg fill %.4f > %.4f (live mid %.4f * (1+%.2f))",
+            _short(d.title), d.outcome, est.avg_price, ceiling, ref, s.entry_slippage_x,
         )
         return
 
-    log.info("BUY   %s [%s] — $%.2f (est avg %.4f) — %s",
-             _short(d.title), d.outcome, d.usd, est.avg_price, d.reason)
+    log.info("BUY   %s [%s] — $%.2f (est avg %.4f, live mid %.4f) — %s",
+             _short(d.title), d.outcome, d.usd, est.avg_price, ref, d.reason)
     client.place_market_order(token_id=d.token_id, side=BUY, amount=d.usd,
                               label=f"{_short(d.title)} [{d.outcome}]")
 

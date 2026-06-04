@@ -52,6 +52,28 @@ def test_is_tradeable_ignores_enddate():
 
 
 # ---- estimate_avg_fill ------------------------------------------------------
+def test_midpoint_basic():
+    # best ask 0.81, best bid 0.44 -> mid 0.625 (the live-book reference)
+    assert gates.midpoint([(0.81, 100), (0.90, 50)], [(0.44, 100), (0.40, 50)]) == 0.625
+
+
+def test_midpoint_blocks_wide_spread_buy():
+    # Regression for the live overpay: a $10 fill averaging 0.81 against a 0.625 mid
+    # must be rejected (ceiling at 10% = 0.6875), regardless of the Data API price.
+    asks = [(0.81, 1000)]
+    bids = [(0.44, 1000)]
+    est = gates.estimate_avg_fill(asks, 10.0)
+    ref = gates.midpoint(asks, bids)
+    ceiling = ref * 1.10
+    assert est.avg_price > ceiling          # 0.81 > 0.6875 -> gate would SKIP
+
+
+def test_midpoint_one_sided_and_empty():
+    assert gates.midpoint([(0.50, 10)], []) == 0.50   # only asks -> best ask
+    assert gates.midpoint([], [(0.40, 10)]) == 0.40   # only bids -> best bid
+    assert gates.midpoint([], []) is None             # empty -> None
+
+
 def test_avg_fill_single_level():
     # $5 at 0.50 -> 10 shares, avg 0.50
     est = gates.estimate_avg_fill([(0.50, 100)], 5.0)
