@@ -169,11 +169,15 @@ Restart the agent. It will now place real market orders.
 | `TARGET_WALLET` | `""` | Target's 0x proxy wallet to copy |
 | `POLL_INTERVAL_SEC` | `60` | Seconds between syncs |
 | `DRY_RUN` | `True` | `True` = log only, no real orders |
-| `ENTRY_SLIPPAGE_X` | `0.10` | Skip a buy if est. avg fill > curPrice × (1+X) |
+| `ENTRY_SLIPPAGE_X` | `0.10` | Skip a buy if est. avg fill > **live order-book mid** × (1+X) |
 | `MIN_ORDER_USD` | `1.0` | Ignore gaps smaller than this |
+| `MIN_RETAINED_UPSIDE` | `0.70` | Only open/add if you keep ≥ this fraction of the target's upside-to-$1 = `(1-cur)/(1-entry)`. `0` disables (faithful mirror) |
 | `RESOLVED_PRICE_HIGH/LOW` | `0.98 / 0.02` | Treat prices at/beyond these as decided |
 | `MAX_BANKROLL_USD` | `250` | **Permanent** bankroll circuit breaker |
 | `MAX_PER_TRADE_USD` | `50` | **Permanent** single-order circuit breaker |
+
+> Any of these can be **overridden per-bot via `.env`** (env value wins over `config.py`) —
+> that's how multiple bots run from identical code, each in its own folder with its own `.env`.
 
 ### The circuit breakers are permanent safety rails — never remove them
 - `MAX_BANKROLL_USD` caps the bankroll figure used for scaling. Set it to **~3–5×
@@ -186,36 +190,60 @@ Restart the agent. It will now place real market orders.
 
 ---
 
+## Run modes & flags
+
+```
+python run.py            forever loop (local watching)
+python run.py --once     one cycle then exit (what cron uses)
+```
+Optional flags (also work via `./run_once.sh --flag`):
+- `--verbose` — log every skip/noop/hold/runup line (else a one-line summary). Same as `VERBOSE=true`.
+- `--dry-run` — force dry-run ON regardless of `.env` (safe inspection). There is **no `--live`
+  flag** by design — going live requires editing `.env` `DRY_RUN=false` (a deliberate act).
+
+Safe way to inspect any candidate without risk:
+```
+DRY_RUN=true ./run_once.sh --verbose > /tmp/inspect.log 2>&1
+grep -c "SKIP" /tmp/inspect.log ; grep -c "NOOP" /tmp/inspect.log ; grep "BUY" /tmp/inspect.log
+```
+
 ## How it behaves (important nuances)
 
-- **Resolved markets are held to redemption — never fire-sold.** When a market the
-  target held resolves, the agent does **not** dump your matching leg into a dead/extreme
-  order book (e.g. selling a losing leg at ~0.1¢). It holds it so it can **redeem
-  normally** on Polymarket. Exits are mirrored **only in live, tradeable markets** (i.e.
-  the target actively sold a still-open position).
+- **Weights use the target's LIVE value only.** The denominator is the sum of the target's
+  *tradeable* positions; resolved/decided ones are excluded so they don't inflate the book and
+  dilute every weight into NOOPs. The cycle log shows `target value $X total / $Y live`.
 
-- **You run "hotter" than the target.** The target's *cash* balance is not visible via
-  the API, so weights are normalized over the target's **position value only**. If the
-  target is sitting on a lot of idle cash, you will be **proportionally more invested**
-  than they are. You are running more fully deployed than the trader you're copying —
-  size your bankroll accordingly.
+- **Don't-chase gate (`MIN_RETAINED_UPSIDE`).** A buy is skipped (`RUNUP`) if the price has
+  already run up so far past the target's entry that you'd keep less than this fraction of the
+  win-prize: `retained=(1-cur)/(1-entry)`. Lenient at low prices (a 4× move from 0.5¢ barely
+  touches the prize), tight at high prices. Set `0` for a faithful mirror.
 
-- **Self-correcting gaps.** If a gap is below `MIN_ORDER_USD` it's skipped this cycle;
-  it persists implicitly and self-corrects as the target adds/trims over time. No
-  accumulator state is kept.
+- **Resolved markets are held to redemption — never fire-sold.** Exits are mirrored **only in
+  live markets** (the target actively sold). Resolved legs are held to redeem normally.
 
-- **Market orders only (v1).** Buys spend USDC; sells specify shares; both use FOK.
+- **You run "hotter" than the target.** Target cash isn't visible, and with live-only
+  normalization the bankroll is fully deployed across live positions — so you're more invested
+  than the target. Size bankroll accordingly. (Blocked/RUNUP positions are the exception — you
+  hold cash for those instead of chasing.)
+
+- **Self-correcting gaps.** Gaps below `MIN_ORDER_USD` are skipped and self-correct over time.
+  No accumulator state.
+
+- **Market orders only.** Buys spend USDC (FOK); sells specify shares (FAK). Amounts are
+  rounded **down** to 2dp so a sell never exceeds the shares you hold.
 
 ---
 
-## ⚠️ Known issue: email/Magic accounts and API trading
+## Notes on the venue
 
-Programmatic order placement is **not guaranteed to work on email/Google (Magic)
-Polymarket accounts** — API-key registration or the first order can be rejected. The
-agent **fails loudly** at exactly these two points (credential derivation at startup,
-and the first real order) with an explicit message, rather than retrying silently. If
-you see an `AuthError`, that's this issue — sort it out before relying on the bot.
-Running dry-run first surfaces credential derivation problems without risking money.
+- Uses **`py-clob-client-v2`** (the CLOB **V2** SDK). The old `py-clob-client` v1 is retired and
+  its orders are rejected with `order_version_mismatch`.
+- **Polymarket geoblocks some regions (US, UK).** Orders from a blocked region get HTTP 403
+  "Trading restricted in your region." Run the bot from a server in an **allowed** region
+  (this deployment uses AWS **São Paulo**). Reads work anywhere; only order placement is blocked.
+- A harmless `[py_clob_client_v2] ... Could not create api key` line prints once per run — the
+  SDK creates-then-derives the API key. Not an error.
+- See **`DEPLOY.md`** for the full server/cron/Telegram deployment guide.
 
 ---
 
