@@ -188,7 +188,10 @@ TARGET_WALLET=0x... DRY_RUN=true VERBOSE=true venv/bin/python run.py --once > /t
   creates-then-derives the key) — not an error.
 - **Geoblock** is by server region (US/UK blocked). Host in an allowed region (São Paulo).
 - **Slippage gate must use the LIVE order-book midpoint**, not the Data API `curPrice` — they
-  diverge (seen: API said 0.74 while the book mid was 0.625/0.835).
+  diverge (seen: API said 0.74 while the book mid was 0.625/0.835). For the same reason,
+  `_handle_buy` ALSO re-checks the decided/extreme filter (≤2¢/≥98¢) against the live mid — the
+  resolved gate in strategy uses the (sometimes stale) Data API price, so a near-dead market
+  can slip through to the buy step; the live re-check catches it.
 - **Round order amounts DOWN** (`floor_2dp`) — rounding to nearest once tried to sell 56.82
   shares when only 56.81818 were held → "not enough balance / allowance."
 - **Logging is split**: INFO→stdout, ERROR→stderr, so under cron `cron.log`=normal and

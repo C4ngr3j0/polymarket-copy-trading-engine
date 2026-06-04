@@ -127,6 +127,14 @@ def _handle_buy(client: PolyClient, s, d) -> None:
                  _short(d.title), d.outcome)
         return
 
+    # Re-check the decided/extreme filter against the LIVE price too: the resolved gate in
+    # strategy uses the Data API price, which can be stale and disagree with the live book
+    # (e.g. list says 0.10 but the book is at 0.01). Catch a decided market here as well.
+    if ref <= s.resolved_price_low or ref >= s.resolved_price_high:
+        log.info("SKIP  BUY %s [%s] — live price %.4f is decided (outside %.2f–%.2f)",
+                 _short(d.title), d.outcome, ref, s.resolved_price_low, s.resolved_price_high)
+        return
+
     ceiling = ref * (1 + s.entry_slippage_x)
     if est.avg_price > ceiling:
         log.info(
