@@ -23,8 +23,10 @@ and funder address live in `.env` (see .env.example). This file is safe to commi
 #TARGET_WALLET = "0x0000000000000000000000000000000000000005"
 
 #Latina
-TARGET_WALLET = "0x0000000000000000000000000000000000000002"
+#TARGET_WALLET = "0x0000000000000000000000000000000000000002"
 
+#brightshieldd
+TARGET_WALLET = "0x0000000000000000000000000000000000000003"
 
 # ---------------------------------------------------------------------------
 # Loop timing
@@ -39,9 +41,17 @@ DRY_RUN = True                  # True = log intended orders, place NONE.
 # ---------------------------------------------------------------------------
 # Strategy tunables
 # ---------------------------------------------------------------------------
-ENTRY_SLIPPAGE_X = 0.10         # skip a BUY if estimated avg fill > curPrice * (1 + X)
+ENTRY_SLIPPAGE_X = 0.10         # skip a BUY if est. avg fill > LIVE order-book mid * (1+X)
 MIN_ORDER_USD = 1.0             # gaps smaller than this (USD) are ignored this cycle
                                 # (also the practical Polymarket minimum ~ $1)
+
+# Retained-upside gate (Improvement #2): only open/add a position if you still keep at
+# least this fraction of the target's remaining upside-to-$1, where
+#   retained = (1 - current_price) / (1 - target_entry_price).
+# This blocks "chasing" a bet that already ran up far past where the target got in,
+# while staying lenient at low prices (a 4x move from 0.5c barely touches the prize).
+# 0.70 = fairly lenient (only blocks big run-ups). Set to 0.0 to disable (faithful mirror).
+MIN_RETAINED_UPSIDE = 0.70
 
 # Never trade into a decided market: skip if resolved/redeemable, expired, or price
 # at/beyond these extremes.

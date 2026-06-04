@@ -12,16 +12,23 @@ from src.data_api import Position
 from src.polymarket import floor_2dp
 
 
-def pos(asset, value, *, size=None, cur=0.5, redeemable=False, end="", title="M", out="Yes"):
+def pos(asset, value, *, size=None, cur=0.5, avg=None, redeemable=False, end="",
+        title="M", out="Yes"):
     return Position(
         asset=asset, condition_id="c_" + asset,
         size=size if size is not None else (value / cur if cur else 0),
-        avg_price=cur, cur_price=cur, current_value=value,
+        avg_price=avg if avg is not None else cur, cur_price=cur, current_value=value,
         outcome=out, title=title, end_date=end, redeemable=redeemable, raw={},
     )
 
 
 HI, LO = 0.98, 0.02
+
+
+def _live_value(target):
+    return sum(p.current_value for p in target
+               if gates.is_tradeable(p.cur_price, p.redeemable, p.end_date,
+                                     price_high=HI, price_low=LO))
 
 
 # ---- is_tradeable -----------------------------------------------------------
@@ -96,10 +103,11 @@ def test_avg_fill_insufficient_liquidity():
 
 
 # ---- compute_plan: open / add / trim / close / resolved ---------------------
-def base_inputs(target, mine, bankroll=100.0):
+def base_inputs(target, mine, bankroll=100.0, min_retained_upside=0.0):
     return strategy.PlanInputs(
         target_positions=target, my_positions=mine, my_bankroll=bankroll,
         min_order_usd=1.0, max_per_trade_usd=50.0, price_high=HI, price_low=LO,
+        live_value=_live_value(target), min_retained_upside=min_retained_upside,
     )
 
 
@@ -170,3 +178,44 @@ def test_exit_resolved_market_is_held_for_redemption():
     )
     d = kinds_for(plan, "B")[0]
     assert d.kind == strategy.HOLD_REDEEM
+
+
+# ---- Improvement #1: weights normalized over LIVE (tradeable) value only ----
+def test_live_normalization_excludes_resolved_from_denominator():
+    # Target: A live $100, B resolved $300. Live value = $100 (A only), NOT $400.
+    # So A's weight = 100% of live -> desired = $40 (not 25% of $400 = $10).
+    target = [pos("A", 100, cur=0.50), pos("B", 300, cur=0.50, redeemable=True)]
+    plan = strategy.compute_plan(base_inputs(target, [], bankroll=40.0))
+    a = kinds_for(plan, "A")[0]
+    assert a.kind == strategy.BUY
+    assert round(a.usd, 2) == 40.0                 # full bankroll into the only live bet
+    assert kinds_for(plan, "B")[0].kind == strategy.SKIP
+
+
+# ---- Improvement #2: retained-upside ("don't chase") gate -------------------
+def test_retention_blocks_runup():
+    # Entered 2c, now 50c -> retained = (1-0.50)/(1-0.02) = 0.51 < 0.70 -> RUNUP
+    target = [pos("A", 100, cur=0.50, avg=0.02)]
+    plan = strategy.compute_plan(base_inputs(target, [], 40.0, min_retained_upside=0.70))
+    assert kinds_for(plan, "A")[0].kind == strategy.RUNUP
+
+
+def test_retention_allows_near_entry():
+    # Entered 50c, now 55c -> retained = 0.45/0.50 = 0.90 >= 0.70 -> BUY
+    target = [pos("A", 100, cur=0.55, avg=0.50)]
+    plan = strategy.compute_plan(base_inputs(target, [], 40.0, min_retained_upside=0.70))
+    assert kinds_for(plan, "A")[0].kind == strategy.BUY
+
+
+def test_retention_lenient_at_low_prices():
+    # Entered 0.5c, now 3c (6x!) -> retained = 0.97/0.995 = 0.975 >= 0.70 -> BUY
+    target = [pos("A", 100, cur=0.03, avg=0.005)]
+    plan = strategy.compute_plan(base_inputs(target, [], 40.0, min_retained_upside=0.70))
+    assert kinds_for(plan, "A")[0].kind == strategy.BUY
+
+
+def test_retention_disabled_when_zero():
+    # Same run-up as the blocked case, but rule disabled (0.0) -> BUY (faithful mirror)
+    target = [pos("A", 100, cur=0.50, avg=0.02)]
+    plan = strategy.compute_plan(base_inputs(target, [], 40.0, min_retained_upside=0.0))
+    assert kinds_for(plan, "A")[0].kind == strategy.BUY

@@ -16,9 +16,10 @@ from . import gates
 # Decision kinds
 BUY = "BUY"
 SELL = "SELL"
-SKIP = "SKIP"             # target position skipped (resolved, or below min)
+SKIP = "SKIP"             # target position skipped (resolved/decided market)
 HOLD_REDEEM = "HOLD"      # my position in a resolved market — keep for redemption
 NOOP = "NOOP"             # gap below minimum, nothing to do
+RUNUP = "RUNUP"           # buy blocked: price ran up too far past the target's entry
 
 
 @dataclass
@@ -42,6 +43,16 @@ class PlanInputs:
     max_per_trade_usd: float
     price_high: float
     price_low: float
+    # Improvement #1: weights are normalized over the target's LIVE (tradeable) value
+    # only — resolved/decided positions are excluded so they don't inflate the book.
+    # Computed by run.py (sum of current_value over tradeable target positions) and
+    # passed in so the log and the weighting use the exact same number. Option A:
+    # retention-blocked positions STILL count here (you hold cash instead of chasing).
+    live_value: float = 0.0
+    # Improvement #2: minimum fraction of the target's remaining upside-to-$1 you must
+    # still keep to open/add a position. retained = (1-cur)/(1-entry). Below this -> skip
+    # as RUNUP. 0.0 disables the rule (faithful mirror).
+    min_retained_upside: float = 0.0
 
 
 def compute_plan(inp: PlanInputs) -> list[Decision]:
@@ -50,7 +61,8 @@ def compute_plan(inp: PlanInputs) -> list[Decision]:
     my_by_asset: dict[str, Position] = {p.asset: p for p in inp.my_positions}
     target_assets: set[str] = set()
 
-    target_portfolio_value = sum(p.current_value for p in inp.target_positions)
+    # Denominator for weights = target's live (tradeable) value (Improvement #1).
+    live_value = inp.live_value
 
     # --- Step 4: mirror each target position by weight -----------------------
     for tp in inp.target_positions:
@@ -67,10 +79,10 @@ def compute_plan(inp: PlanInputs) -> list[Decision]:
             ))
             continue
 
-        if target_portfolio_value <= 0:
+        if live_value <= 0:
             continue
 
-        weight = tp.current_value / target_portfolio_value
+        weight = tp.current_value / live_value
         desired_value = weight * inp.my_bankroll
         mine = my_by_asset.get(tp.asset)
         current_value = mine.current_value if mine else 0.0
@@ -86,6 +98,21 @@ def compute_plan(inp: PlanInputs) -> list[Decision]:
             continue
 
         if gap > 0:
+            # Improvement #2 — retained-upside gate (only when opening/adding).
+            # retained = (1-cur)/(1-entry) = how much of the target's win-prize is left
+            # for us. Below the floor -> the move already happened, so don't chase.
+            if inp.min_retained_upside > 0 and 0.0 <= tp.avg_price < 1.0:
+                retained = (1.0 - tp.cur_price) / (1.0 - tp.avg_price)
+                if retained < inp.min_retained_upside:
+                    decisions.append(Decision(
+                        kind=RUNUP, token_id=tp.asset, title=tp.title, outcome=tp.outcome,
+                        cur_price=tp.cur_price,
+                        reason=(f"ran up — keep only {retained:.0%} of target's upside "
+                                f"(entry {tp.avg_price:.3f} -> now {tp.cur_price:.3f}; "
+                                f"min {inp.min_retained_upside:.0%})"),
+                    ))
+                    continue
+
             usd = min(gap, inp.max_per_trade_usd)
             decisions.append(Decision(
                 kind=BUY, token_id=tp.asset, title=tp.title, outcome=tp.outcome,

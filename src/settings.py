@@ -44,6 +44,7 @@ class Settings:
     min_order_usd: float
     resolved_price_high: float
     resolved_price_low: float
+    min_retained_upside: float
     # bankroll + circuit breakers
     bankroll_mode: str
     max_bankroll_usd: float
@@ -124,6 +125,8 @@ def load_settings() -> Settings:
         min_order_usd=float(config.MIN_ORDER_USD),
         resolved_price_high=float(config.RESOLVED_PRICE_HIGH),
         resolved_price_low=float(config.RESOLVED_PRICE_LOW),
+        min_retained_upside=_env_float("MIN_RETAINED_UPSIDE",
+                                       float(getattr(config, "MIN_RETAINED_UPSIDE", 0.0))),
         bankroll_mode=str(config.BANKROLL_MODE),
         max_bankroll_usd=max_bankroll_usd,
         max_per_trade_usd=max_per_trade_usd,

@@ -40,18 +40,25 @@ def run_cycle(client: PolyClient, s) -> None:
     raw_bankroll = cash + sum(p.current_value for p in mine)
     bankroll = min(raw_bankroll, s.max_bankroll_usd)
 
-    # Target's total position value (same sum strategy.compute_plan uses for weighting),
-    # and the scaling factor = how much of the target's book each $1 maps to in mine.
+    # Target's TOTAL value (all positions) vs LIVE value (tradeable only). Weights are
+    # normalized over LIVE value (Improvement #1) so resolved/decided positions don't
+    # inflate the book. scale = bankroll / live (the real per-$ multiplier).
     # Pre-format with f-strings: %-style logging does not support the ',' thousands flag.
     target_value = sum(p.current_value for p in target)
-    target_value_str = f"{target_value:,.2f}"
-    scale = f"{bankroll / target_value:.6f}" if target_value > 0 else "n/a"
+    live_value = sum(
+        p.current_value for p in target
+        if gates.is_tradeable(p.cur_price, p.redeemable, p.end_date,
+                              price_high=s.resolved_price_high,
+                              price_low=s.resolved_price_low)
+    )
+    scale = f"{bankroll / live_value:.6f}" if live_value > 0 else "n/a"
 
     capped = " (CAPPED by MAX_BANKROLL_USD)" if raw_bankroll > s.max_bankroll_usd else ""
     log.info(
-        "Cycle: target=%d positions | me=%d positions | target value $%s | "
-        "cash $%.2f | bankroll $%.2f%s | scale %s",
-        len(target), len(mine), target_value_str, cash, bankroll, capped, scale,
+        "Cycle: target=%d positions | me=%d positions | "
+        "target value $%s total / $%s live | cash $%.2f | bankroll $%.2f%s | scale %s",
+        len(target), len(mine), f"{target_value:,.2f}", f"{live_value:,.2f}",
+        cash, bankroll, capped, scale,
     )
 
     # 3-5. compute the plan
@@ -63,12 +70,14 @@ def run_cycle(client: PolyClient, s) -> None:
         max_per_trade_usd=s.max_per_trade_usd,
         price_high=s.resolved_price_high,
         price_low=s.resolved_price_low,
+        live_value=live_value,
+        min_retained_upside=s.min_retained_upside,
     ))
 
     # Actions (BUY/SELL) are logged in full by their handlers. The "quiet" categories
     # (resolved-skips, below-min NOOPs, holds) are only summarised — for a large target
     # these can be hundreds of lines per cycle and would flood the logs.
-    skipped = noop = held = 0
+    skipped = noop = held = runup = 0
     for d in plan:
         if d.kind == strategy.BUY:
             _handle_buy(client, s, d)
@@ -83,11 +92,15 @@ def run_cycle(client: PolyClient, s) -> None:
             noop += 1
         elif d.kind == strategy.HOLD_REDEEM:
             held += 1
+        elif d.kind == strategy.RUNUP:
+            runup += 1
 
     if not s.verbose:
         quiet = []
         if skipped:
             quiet.append(f"{skipped} skipped (resolved/decided)")
+        if runup:
+            quiet.append(f"{runup} skipped (ran up past entry)")
         if noop:
             quiet.append(f"{noop} below min-order")
         if held:
