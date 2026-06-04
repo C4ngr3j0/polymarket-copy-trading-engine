@@ -27,7 +27,8 @@ if ! flock -n 9; then
 fi
 
 # --- run one cycle with this folder's virtual environment ---
-venv/bin/python run.py --once
+# Any extra args (e.g. --verbose) are forwarded to run.py. Cron passes none.
+venv/bin/python run.py --once "$@"
 status=$?
 
 if [ "$status" -ne 0 ]; then

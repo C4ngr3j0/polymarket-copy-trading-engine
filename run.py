@@ -14,6 +14,7 @@ Keep DRY_RUN = True (config.py) until you've watched a few cycles and trust the 
 """
 from __future__ import annotations
 
+import dataclasses
 import sys
 import time
 
@@ -138,13 +139,18 @@ def _short(title: str, n: int = 48) -> str:
 
 
 def main() -> None:
-    once = "--once" in sys.argv[1:]
+    args = sys.argv[1:]
+    once = "--once" in args
+    verbose_cli = "--verbose" in args   # same effect as VERBOSE=true in .env / env
 
     try:
         s = load_settings()
     except ConfigError as e:
         log.error("Startup blocked.\n%s", e)
         raise SystemExit(1)
+
+    if verbose_cli and not s.verbose:
+        s = dataclasses.replace(s, verbose=True)
 
     mode = "DRY-RUN (no real orders)" if s.dry_run else "LIVE TRADING (real money)"
     log.info("Starting copy-trader [%s] — %s | target %s | %s",
