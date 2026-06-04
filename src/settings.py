@@ -37,6 +37,8 @@ class Settings:
     poll_interval_sec: int
     # safety
     dry_run: bool
+    # logging: when True, log every SKIP/NOOP/HOLD line instead of a one-line summary
+    verbose: bool
     # strategy
     entry_slippage_x: float
     min_order_usd: float
@@ -117,6 +119,7 @@ def load_settings() -> Settings:
         target_wallet=target_wallet,
         poll_interval_sec=int(config.POLL_INTERVAL_SEC),
         dry_run=dry_run,
+        verbose=_env_bool("VERBOSE", False),
         entry_slippage_x=float(config.ENTRY_SLIPPAGE_X),
         min_order_usd=float(config.MIN_ORDER_USD),
         resolved_price_high=float(config.RESOLVED_PRICE_HIGH),

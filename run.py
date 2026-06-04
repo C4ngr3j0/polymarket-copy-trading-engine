@@ -69,6 +69,9 @@ def run_cycle(client: PolyClient, s) -> None:
             _handle_buy(client, s, d)
         elif d.kind == strategy.SELL:
             _handle_sell(client, d)
+        elif s.verbose:
+            # VERBOSE=true: log every quiet decision in full (which market + why).
+            log.info("%-5s %s [%s] — %s", d.kind, _short(d.title), d.outcome, d.reason)
         elif d.kind == strategy.SKIP:
             skipped += 1
         elif d.kind == strategy.NOOP:
@@ -76,15 +79,16 @@ def run_cycle(client: PolyClient, s) -> None:
         elif d.kind == strategy.HOLD_REDEEM:
             held += 1
 
-    quiet = []
-    if skipped:
-        quiet.append(f"{skipped} skipped (resolved/decided)")
-    if noop:
-        quiet.append(f"{noop} below min-order")
-    if held:
-        quiet.append(f"{held} held for redemption")
-    if quiet:
-        log.info("No action: %s", " | ".join(quiet))
+    if not s.verbose:
+        quiet = []
+        if skipped:
+            quiet.append(f"{skipped} skipped (resolved/decided)")
+        if noop:
+            quiet.append(f"{noop} below min-order")
+        if held:
+            quiet.append(f"{held} held for redemption")
+        if quiet:
+            log.info("No action: %s", " | ".join(quiet))
 
 
 def _handle_buy(client: PolyClient, s, d) -> None:
