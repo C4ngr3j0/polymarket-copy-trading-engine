@@ -10,6 +10,10 @@ Two run modes:
                          long-lived process to babysit. A failed run exits non-zero so
                          the wrapper can fire a Telegram alert.
 
+Optional flags (combine with the modes above):
+  --verbose    log every skip/noop/hold line (same as VERBOSE=true). For inspection.
+  --dry-run    force dry-run ON regardless of .env (safe override; never forces live).
+
 Keep DRY_RUN = True (config.py) until you've watched a few cycles and trust the output.
 """
 from __future__ import annotations
@@ -142,6 +146,7 @@ def main() -> None:
     args = sys.argv[1:]
     once = "--once" in args
     verbose_cli = "--verbose" in args   # same effect as VERBOSE=true in .env / env
+    dry_cli = "--dry-run" in args       # force dry-run ON (safe override; can't force live)
 
     try:
         s = load_settings()
@@ -149,8 +154,13 @@ def main() -> None:
         log.error("Startup blocked.\n%s", e)
         raise SystemExit(1)
 
+    overrides = {}
     if verbose_cli and not s.verbose:
-        s = dataclasses.replace(s, verbose=True)
+        overrides["verbose"] = True
+    if dry_cli and not s.dry_run:
+        overrides["dry_run"] = True
+    if overrides:
+        s = dataclasses.replace(s, **overrides)
 
     mode = "DRY-RUN (no real orders)" if s.dry_run else "LIVE TRADING (real money)"
     log.info("Starting copy-trader [%s] — %s | target %s | %s",
