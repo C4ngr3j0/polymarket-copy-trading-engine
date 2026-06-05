@@ -202,8 +202,11 @@ TARGET_WALLET=0x... DRY_RUN=true VERBOSE=true venv/bin/python run.py --once > /t
   `cron_error.log`=real errors. Python's default StreamHandler is stderr (that once made
   cron.log empty and cron_error.log huge).
 - **Faithful mirror** copies both legs of a hedge (accepted for now; see netting in §7).
-- **Magic/email account** trading via API does work here (sig_type=1 + funder), despite earlier
-  worry. The first-order/auth path is wrapped to fail loudly if it ever doesn't.
+- **Magic/email account** trading via API does work here (sig_type=1 + funder). `_authenticate`
+  **retries 3× with backoff** before failing — the login can hit a transient network blip
+  (`PolyApiException status_code=None, Request exception!` = no HTTP response = network, NOT an
+  account problem). A persistent failure still fails loudly, but with a neutral message
+  (network/API outage OR account), not a confident "Magic account" blame.
 - **A target's idle cash is NOT publicly readable** (verified). On-chain `balanceOf` of the
   user-facing address returns 0 even for a known-funded account (Polymarket custodies cash
   off plain ERC-20); the balance API only works for your OWN authenticated account; the public

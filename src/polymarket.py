@@ -20,6 +20,7 @@ and the BUY/SELL string constants, so run.py / strategy.py need no changes.
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_DOWN
 
@@ -81,24 +82,36 @@ class PolyClient:
         self._authenticate()
 
     # -- auth ---------------------------------------------------------------
-    def _authenticate(self) -> None:
-        """Derive L2 API creds and attach them. Fail loudly if the account can't."""
-        try:
-            creds = self.client.create_or_derive_api_key()
-        except Exception as e:  # noqa: BLE001
-            raise AuthError(
-                "Failed to create/derive Polymarket API credentials.\n"
-                "This can happen on some EMAIL / MAGIC (Google) accounts where API "
-                "trading is not enabled.\n"
-                "ACTION: verify PK_PRIVATE_KEY was exported from Polymarket settings, "
-                "that PK_FUNDER is your proxy/deposit address, and that the account can "
-                "trade via API.\n"
-                f"Underlying error: {e!r}"
-            ) from e
+    def _authenticate(self, attempts: int = 3) -> None:
+        """Derive L2 API creds and attach them.
 
-        self.client.set_api_creds(creds)
-        log.info("Authenticated with Polymarket CLOB V2 (signature_type=%s, funder=%s).",
-                 self.s.signature_type, self.s.funder)
+        Retries a few times first: the login can hit a transient network blip (the SDK
+        reports `status_code=None, Request exception!`) that has nothing to do with the
+        account. Only if it still fails after retries do we fail loudly — and even then the
+        message stays neutral (could be a network/API outage OR a genuine account issue),
+        because mislabeling a network drop as "Magic account can't trade" is misleading.
+        """
+        last_err: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                creds = self.client.create_or_derive_api_key()
+                self.client.set_api_creds(creds)
+                log.info("Authenticated with Polymarket CLOB V2 (signature_type=%s, funder=%s).",
+                         self.s.signature_type, self.s.funder)
+                return
+            except Exception as e:  # noqa: BLE001
+                last_err = e
+                log.warning("Auth attempt %d/%d failed: %r", attempt + 1, attempts, e)
+                if attempt < attempts - 1:
+                    time.sleep(2 * (attempt + 1))
+
+        raise AuthError(
+            f"Failed to authenticate with Polymarket after {attempts} attempts.\n"
+            f"Underlying error: {last_err!r}\n"
+            "If this is a network/API blip it should recover on the next cycle. If it "
+            "persists, verify PK_PRIVATE_KEY / PK_FUNDER and that the account can trade "
+            "via API."
+        ) from last_err
 
     # -- reads --------------------------------------------------------------
     def get_cash_balance(self) -> float:
