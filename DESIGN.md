@@ -103,7 +103,8 @@ recomputes everything from scratch; there is no saved position ledger or accumul
   a 1000+ position whale — every slice falls under MIN_ORDER_USD and becomes NOOP.
 - **Churn kills you on fast targets (LIVE RESULT 2026-06-05):** Bot1 copying a high-frequency
   live-sports trader (ferrarichampions2026, ~20k trades/day) **lost ~$100 of $200 in one
-  night** — from many trades per cron minute each crossing the bid/ask spread, late entries
+  night** — **1,067 orders (555 buy / 512 sell)** that night; the ~50/50 split = pure
+  round-trip churn (buy→target exits→sell→re-enter), each crossing the bid/ask spread, late entries
   (60s lag on fast in-play odds), and mirroring losing in-play bets. **Lesson: avoid
   high-frequency / live-sports churners; prefer slow conviction holders that hold hours-to-days**
   (then lag + spread don't matter). Target selection is the biggest lever — bigger than any code
