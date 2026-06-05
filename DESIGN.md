@@ -207,6 +207,13 @@ TARGET_WALLET=0x... DRY_RUN=true VERBOSE=true venv/bin/python run.py --once > /t
   (`PolyApiException status_code=None, Request exception!` = no HTTP response = network, NOT an
   account problem). A persistent failure still fails loudly, but with a neutral message
   (network/API outage OR account), not a confident "Magic account" blame.
+- **NEW Polymarket accounts can't trade via the SDK** (`maker address not allowed, please
+  use the deposit wallet flow`, HTTP 400 on every order; `grep -c Placed` = 0). Polymarket
+  changed wallet-creation to a new "deposit wallet" (Relay/EIP-7702) flow that
+  `py-clob-client-v2` doesn't support yet (open issues #51–#74). **Only accounts created
+  BEFORE that change work** (e.g. the-trading-account, Jan 2026). No config/signature_type/funder tweak
+  fixes it; a manual web trade doesn't either. Implication: the multi-bot plan needs *old*
+  accounts — you cannot spin up fresh ones. Watch the SDK issues for new-flow support.
 - **A target's idle cash is NOT publicly readable** (verified). On-chain `balanceOf` of the
   user-facing address returns 0 even for a known-funded account (Polymarket custodies cash
   off plain ERC-20); the balance API only works for your OWN authenticated account; the public
