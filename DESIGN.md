@@ -171,6 +171,14 @@ TARGET_WALLET=0x... DRY_RUN=true VERBOSE=true venv/bin/python run.py --once > /t
    target's asymmetric-entry arb (you buy at *current* prices), so netting costs nothing real
    and fits "copy conviction, not trading." Binary markets net cleanly (two complementary
    tokens per conditionId). Implement with unit tests; keep behind a flag or make default.
+   **NUANCE (user obs 2026-06-05):** traders often hold both legs because their ENTRY prices
+   sum to < $1 — a locked risk-free arb (matched pair bought for <$1 redeems for $1; e.g. Royals
+   entry 70.4¢ + Twins entry 12.1¢ = 82.5¢). The copier still can't replicate it — by copy time
+   the CURRENT prices sum ≈ $1 (Royals 69.5 + Twins 30.5 = $1.00), arb gone — so netting doesn't
+   lose it. BUT if netting is built, add an exception: **do NOT net when the two legs' CURRENT
+   prices sum to < ~$1** (a still-open live arb worth capturing by holding both); net only the
+   equalized/dead pairs. Netting just frees capital parked in break-even pairs → neutral-to-better
+   for the copier, NOT harmful.
 
 2. **Copy more than one target per account (multi-target).** Current model = one account
    mirrors ONE target. Preferred scaling = **"2b"**: run N separate accounts/instances, one per
