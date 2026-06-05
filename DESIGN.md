@@ -70,7 +70,11 @@ recomputes everything from scratch; there is no saved position ledger or accumul
    - resolved market → **HOLD** for redemption (never fire-sale a dead/extreme book).
 6. **Order sizing:** amounts rounded **DOWN** to 2 decimals (`polymarket.floor_2dp`) so a SELL
    never exceeds shares held / a BUY never overspends. BUY `amount` = USDC; SELL `amount` =
-   shares. Market orders: **FOK** for buys, **FAK** for sells.
+   shares. Both use **FAK** (fill what's available now, partial OK; gap self-corrects). A
+   **failed order placement is NON-FATAL** — logged as a warning, bot continues. Transient
+   fill/match/liquidity failures are normal in live trading (esp. fast targets) and must not
+   crash the bot or fire a crash alert. Only genuine auth failure (`_authenticate`, at startup)
+   fails loudly.
 7. **DRY_RUN** gates all real orders: when true, intended orders are logged, none sent.
 
 ---

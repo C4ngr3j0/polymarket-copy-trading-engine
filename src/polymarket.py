@@ -144,9 +144,17 @@ class PolyClient:
         """
         Place a market order via the V2 SDK.
 
-        side == BUY  -> `amount` is USDC to spend; order type FOK (all-or-nothing fill).
-        side == SELL -> `amount` is shares to sell; order type FAK (fill what's available,
-                        cancel the rest — better for exits than rejecting the whole order).
+        side == BUY  -> `amount` is USDC to spend.
+        side == SELL -> `amount` is shares to sell.
+        Both use FAK (fill-and-kill): fill whatever's available now, cancel the rest. The
+        slippage gate already bounds the price, so a partial fill is fine — the remaining
+        gap self-corrects next cycle. (FOK was too brittle on fast/thin live-sports books.)
+
+        A failed order placement is treated as NON-FATAL: it's logged as a warning and the
+        bot continues. Transient fill/match/liquidity failures are normal in live trading;
+        they must not crash the bot or fire a crash alert. Genuine auth problems fail loudly
+        at startup in _authenticate(), not here.
+
         Honors DRY_RUN: when on, logs intent and places nothing.
         Tick size and neg_risk are auto-resolved by the SDK (options left None).
         """
@@ -168,7 +176,7 @@ class PolyClient:
                                detail="dry-run: not sent")
 
         sdk_side = Side.BUY if is_buy else Side.SELL
-        order_type = OrderType.FOK if is_buy else OrderType.FAK
+        order_type = OrderType.FAK  # fill what's available now; partial is fine
 
         try:
             order_args = MarketOrderArgs(
@@ -178,13 +186,12 @@ class PolyClient:
                 order_args=order_args, options=None, order_type=order_type,
             )
         except Exception as e:  # noqa: BLE001
-            raise AuthError(
-                f"Order placement failed for {verb} {amt} {unit} ({label}).\n"
-                f"Underlying error: {e!r}\n"
-                "The agent stops here rather than blindly retrying — inspect the error "
-                "above (e.g. insufficient balance, market closed, or an API-trading "
-                "restriction on this account) before re-running."
-            ) from e
+            # NON-FATAL: transient fill/match/liquidity failures (no match, partial-kill,
+            # market just closed, momentary thin book) are normal — log and skip this order,
+            # don't crash the bot or trigger a crash alert. The gap self-corrects next cycle.
+            log.warning("Order skipped — %s %.2f %s (%s) not placed: %r",
+                        verb, amt, unit, label, e)
+            return OrderResult(placed=False, dry_run=False, success=False, detail=str(e))
 
         ok = bool(resp.get("success", True)) if isinstance(resp, dict) else True
         log.info("Placed %s %.2f %s — %s -> %s", verb, amt, unit, label, resp)
