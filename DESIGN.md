@@ -101,6 +101,14 @@ recomputes everything from scratch; there is no saved position ledger or accumul
   late). Best copy-targets are **concentrated + conviction-holders** (edge in *what* they
   hold), not diversified early scalpers. Also, a small bankroll cannot take meaningful slices of
   a 1000+ position whale — every slice falls under MIN_ORDER_USD and becomes NOOP.
+- **Churn kills you on fast targets (LIVE RESULT 2026-06-05):** Bot1 copying a high-frequency
+  live-sports trader (ferrarichampions2026, ~20k trades/day) **lost ~$100 of $200 in one
+  night** — from many trades per cron minute each crossing the bid/ask spread, late entries
+  (60s lag on fast in-play odds), and mirroring losing in-play bets. **Lesson: avoid
+  high-frequency / live-sports churners; prefer slow conviction holders that hold hours-to-days**
+  (then lag + spread don't matter). Target selection is the biggest lever — bigger than any code
+  tweak. A re-trade cooldown / larger rebalance threshold could curb churn but won't fix a
+  fundamentally too-fast target.
 - **Running hotter:** the target's cash isn't visible via the API, and live-only normalization
   fully deploys the bankroll across live positions — so you end up *more* invested than the
   target. (RUNUP-blocked positions are the exception: you hold cash instead of chasing them.)
