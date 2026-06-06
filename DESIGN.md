@@ -201,7 +201,15 @@ TARGET_WALLET=0x... DRY_RUN=true VERBOSE=true venv/bin/python run.py --once > /t
    `MIN_ORDER_USD` band to absorb small drifts [now]; (b) set `MAX_BANKROLL_USD` above account value
    so the cap never binds [kills price-churn but loses the circuit-breaker — trade-off]. **PROPER FIX
    (future):** rebalance only when the TARGET's share count actually changes, not on price moves
-   (needs tracking target share deltas — a redesign of the gap logic).
+   (needs tracking target share deltas — a redesign of the gap logic). **This SAME redesign
+   also fixes the single-position scale-in/out blind spot (user obs 2026-06-06):** when the
+   target holds only ONE position its weight is always 100%, so the bot stays fully invested
+   and CANNOT mirror the target batching in (buying more on conviction) or trimming defensively
+   (selling part on a decline) — the weight never moves. Mirroring his actual share-count
+   changes would capture these corrections. The cleanest version (mirror his fraction of TOTAL
+   account incl. cash) is blocked because his cash isn't readable; so the path is share-delta
+   tracking. Both cap-churn and this blind spot are symptoms of weight-based mirroring discarding
+   the absolute-size signal.
 4. **(minor) Sell-side slippage floor** — discussed, decided AGAINST (refusing to sell a truly
    collapsing position rides it to zero; the resolved-filter already prevents the worst
    fire-sales). Could add a wide ~30–40% "broken book" guard behind a flag if ever wanted.
