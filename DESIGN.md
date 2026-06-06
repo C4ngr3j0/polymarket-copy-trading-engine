@@ -130,7 +130,7 @@ multiple bots run from identical code — each folder has its own `.env`.
 | `POLL_INTERVAL_SEC` | 60 | seconds between syncs (loop mode) |
 | `DRY_RUN` | True | True = log only; committed value is ALWAYS True (safety convention) |
 | `ENTRY_SLIPPAGE_X` | 0.10 | skip buy if est. fill > live mid × (1+X) |
-| `MIN_ORDER_USD` | 1.0 | ignore gaps smaller than this (~Polymarket min) |
+| `MIN_ORDER_USD` | 1.0 | ignore gaps smaller than this; **.env-overridable, floored at $1**. RAISE it to cut churn (won't rebalance tiny gaps) |
 | `MIN_RETAINED_UPSIDE` | 0.70 | min fraction of target's upside-to-$1 to enter; 0 disables |
 | `RESOLVED_PRICE_HIGH/LOW` | 0.98/0.02 | prices at/beyond = decided |
 | `MAX_BANKROLL_USD` | (set ~3–5× real) | PERMANENT bankroll circuit breaker — never remove |
@@ -139,8 +139,8 @@ multiple bots run from identical code — each folder has its own `.env`.
 | `CHAIN_ID` | 137 | Polygon |
 
 `.env` keys: `PK_PRIVATE_KEY`, `PK_FUNDER` (your proxy/funder 0x), and optional overrides:
-`TARGET_WALLET`, `DRY_RUN`, `MAX_BANKROLL_USD`, `MAX_PER_TRADE_USD`, `MIN_RETAINED_UPSIDE`,
-`BOT_LABEL`, `VERBOSE`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
+`TARGET_WALLET`, `DRY_RUN`, `MAX_BANKROLL_USD`, `MAX_PER_TRADE_USD`, `MIN_ORDER_USD` (floor $1),
+`MIN_RETAINED_UPSIDE`, `BOT_LABEL`, `VERBOSE`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
 
 ---
 

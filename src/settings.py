@@ -122,7 +122,9 @@ def load_settings() -> Settings:
         dry_run=dry_run,
         verbose=_env_bool("VERBOSE", False),
         entry_slippage_x=float(config.ENTRY_SLIPPAGE_X),
-        min_order_usd=float(config.MIN_ORDER_USD),
+        # .env-overridable; floored at $1 (Polymarket rejects sub-$1 orders). Raise it to
+        # cut churn — the bot won't rebalance for gaps smaller than this.
+        min_order_usd=max(1.0, _env_float("MIN_ORDER_USD", float(config.MIN_ORDER_USD))),
         resolved_price_high=float(config.RESOLVED_PRICE_HIGH),
         resolved_price_low=float(config.RESOLVED_PRICE_LOW),
         min_retained_upside=_env_float("MIN_RETAINED_UPSIDE",
