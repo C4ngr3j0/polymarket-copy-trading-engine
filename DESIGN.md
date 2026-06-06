@@ -190,7 +190,19 @@ TARGET_WALLET=0x... DRY_RUN=true VERBOSE=true venv/bin/python run.py --once > /t
    `strategy.py` rewrite. Recommendation: prefer 2b unless capital is too scarce to split. Also
    keep a SEPARATE account for your own manual bets so the bot never insta-sells them.
 
-3. **(minor) Sell-side slippage floor** — discussed, decided AGAINST (refusing to sell a truly
+3. **Price-move churn under a binding bankroll cap (CONFIRMED real, 2026-06-06 — high priority).**
+   When account value > `MAX_BANKROLL_USD` (cap binds), bankroll is frozen, so as prices move the
+   bot **SELLS positions that rose and BUYS positions that fell — even if the target never trades.**
+   Math: with the cap binding, `desired = weight × frozen_cap` grows slower than the holding (which
+   grows with the full price), so a riser's gap goes negative → sell; a faller's goes positive →
+   buy. In markets resolving to 0/1 (sports) this is **value-destructive** (sell the leg heading to
+   $1, buy the leg heading to $0 — it trimmed the Phillies winner on the way up). WITHOUT the cap
+   binding, pure price moves **net out** (no churn) — so the cap is the cause. Mitigations: (a) raise
+   `MIN_ORDER_USD` band to absorb small drifts [now]; (b) set `MAX_BANKROLL_USD` above account value
+   so the cap never binds [kills price-churn but loses the circuit-breaker — trade-off]. **PROPER FIX
+   (future):** rebalance only when the TARGET's share count actually changes, not on price moves
+   (needs tracking target share deltas — a redesign of the gap logic).
+4. **(minor) Sell-side slippage floor** — discussed, decided AGAINST (refusing to sell a truly
    collapsing position rides it to zero; the resolved-filter already prevents the worst
    fire-sales). Could add a wide ~30–40% "broken book" guard behind a flag if ever wanted.
 
