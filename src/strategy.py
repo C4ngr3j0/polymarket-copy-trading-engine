@@ -1,9 +1,16 @@
 """
 strategy.py — the target-vs-holdings core (pure, network-free, unit-testable).
 
-Given the target's positions, my positions, and my bankroll, produce a list of
-Decisions describing what to do this cycle. run.py turns BUY/SELL decisions into
-real (or dry-run) orders.
+Given the target's positions, my positions, my_capital, and the target's estimated
+equity, produce a list of Decisions for this cycle. run.py turns BUY/SELL decisions
+into real (or dry-run) orders.
+
+SIZING MODEL (share-based mirror): K = my_capital / target_equity; we hold
+desired_shares = K x (his shares) of each tradeable position and close the SHARE gap.
+Working in shares — not dollars — is the core fix: a position's share count only moves
+when someone actually trades, so price swings alone never open a gap. That kills the
+two old flaws (cap-induced price churn that trimmed winners, and the single-position
+blind spot where one bet was always 100% weight regardless of size).
 """
 from __future__ import annotations
 
@@ -38,21 +45,44 @@ class Decision:
 class PlanInputs:
     target_positions: list[Position]
     my_positions: list[Position]
-    my_bankroll: float
+    # "My money" half of the scale: cash + cost-basis of my live positions + value of
+    # my resolved positions (see realized_capital). Capped by MAX_BANKROLL_USD upstream.
+    my_capital: float
+    # YOUR estimate of the target's total net worth (cash + positions). The sizing
+    # denominator: K = my_capital / target_equity. We then hold K x (his shares) of
+    # each position, so we commit the same FRACTION of our money he commits of his.
+    target_equity: float
     min_order_usd: float
     max_per_trade_usd: float
     price_high: float
     price_low: float
-    # Improvement #1: weights are normalized over the target's LIVE (tradeable) value
-    # only — resolved/decided positions are excluded so they don't inflate the book.
-    # Computed by run.py (sum of current_value over tradeable target positions) and
-    # passed in so the log and the weighting use the exact same number. Option A:
-    # retention-blocked positions STILL count here (you hold cash instead of chasing).
-    live_value: float = 0.0
     # Improvement #2: minimum fraction of the target's remaining upside-to-$1 you must
     # still keep to open/add a position. retained = (1-cur)/(1-entry). Below this -> skip
     # as RUNUP. 0.0 disables the rule (faithful mirror).
     min_retained_upside: float = 0.0
+
+
+def realized_capital(
+    my_positions: list[Position], cash: float, *, price_high: float, price_low: float,
+) -> float:
+    """My "playing money" = cash + cost-basis of LIVE positions + value of RESOLVED ones.
+
+    Live positions are counted at COST (size x avg_price = what I paid), NOT current
+    market value, so a price wiggle on an open bet does not move my_capital -> the bot
+    never trims a winner or chases a dip just because the price moved (kills the churn).
+
+    Resolved positions are counted at current_value (their pending redemption payout),
+    so when a bet WINS my_capital grows and when it LOSES it shrinks — realized P&L only.
+    Net effect: "win $100 -> play with $400", but no reaction to unrealized swings.
+    """
+    total = cash
+    for p in my_positions:
+        if gates.is_tradeable(p.cur_price, p.redeemable, p.end_date,
+                              price_high=price_high, price_low=price_low):
+            total += p.size * p.avg_price       # live: cost basis (price-stable)
+        else:
+            total += p.current_value            # resolved: pending redemption value
+    return total
 
 
 def compute_plan(inp: PlanInputs) -> list[Decision]:
@@ -61,10 +91,14 @@ def compute_plan(inp: PlanInputs) -> list[Decision]:
     my_by_asset: dict[str, Position] = {p.asset: p for p in inp.my_positions}
     target_assets: set[str] = set()
 
-    # Denominator for weights = target's live (tradeable) value (Improvement #1).
-    live_value = inp.live_value
+    # K = my fraction-of-capital per unit of the target's. We then mirror his SHARE
+    # counts scaled by K. Working in shares (not dollars) is the whole fix: a position's
+    # share count only changes when someone actually TRADES, so price moves alone never
+    # open a gap -> no cap-churn, no single-position blind spot. target_equity is
+    # validated > 0 in settings, so K is well-defined.
+    scale = inp.my_capital / inp.target_equity if inp.target_equity > 0 else 0.0
 
-    # --- Step 4: mirror each target position by weight -----------------------
+    # --- Step 4: mirror each target position by SHARE count ------------------
     for tp in inp.target_positions:
         target_assets.add(tp.asset)
 
@@ -79,25 +113,26 @@ def compute_plan(inp: PlanInputs) -> list[Decision]:
             ))
             continue
 
-        if live_value <= 0:
-            continue
-
-        weight = tp.current_value / live_value
-        desired_value = weight * inp.my_bankroll
         mine = my_by_asset.get(tp.asset)
-        current_value = mine.current_value if mine else 0.0
-        gap = desired_value - current_value
+        my_shares = mine.size if mine else 0.0
+        desired_shares = scale * tp.size
+        gap_shares = desired_shares - my_shares
 
-        if abs(gap) < inp.min_order_usd:
+        # Convert the share gap to USD only to apply the dollar min-order / per-trade
+        # caps and to size the buy. Price is the reference price, not a trigger.
+        price = tp.cur_price if tp.cur_price > 0 else (mine.cur_price if mine else 0.0)
+        gap_usd = gap_shares * price
+
+        if abs(gap_usd) < inp.min_order_usd:
             decisions.append(Decision(
                 kind=NOOP, token_id=tp.asset, title=tp.title, outcome=tp.outcome,
                 cur_price=tp.cur_price,
-                reason=(f"gap ${gap:,.2f} < min ${inp.min_order_usd:,.2f} "
-                        f"(want ${desired_value:,.2f}, have ${current_value:,.2f})"),
+                reason=(f"gap ${gap_usd:,.2f} < min ${inp.min_order_usd:,.2f} "
+                        f"(want {desired_shares:,.2f} sh, have {my_shares:,.2f} sh)"),
             ))
             continue
 
-        if gap > 0:
+        if gap_shares > 0:
             # Improvement #2 — retained-upside gate (only when opening/adding).
             # retained = (1-cur)/(1-entry) = how much of the target's win-prize is left
             # for us. Below the floor -> the move already happened, so don't chase.
@@ -113,24 +148,24 @@ def compute_plan(inp: PlanInputs) -> list[Decision]:
                     ))
                     continue
 
-            usd = min(gap, inp.max_per_trade_usd)
+            usd = min(gap_usd, inp.max_per_trade_usd)
             decisions.append(Decision(
                 kind=BUY, token_id=tp.asset, title=tp.title, outcome=tp.outcome,
                 usd=usd, cur_price=tp.cur_price,
-                reason=(f"buy to close +${gap:,.2f} gap "
-                        f"(weight {weight:.3%}, want ${desired_value:,.2f})"),
+                reason=(f"buy +{gap_shares:,.2f} sh to reach {desired_shares:,.2f} "
+                        f"(have {my_shares:,.2f}; +${gap_usd:,.2f})"),
             ))
-        else:  # gap < 0 -> trim
-            # Sell the share-equivalent of the overage, capped per-trade.
-            overage_usd = min(-gap, inp.max_per_trade_usd)
-            price = tp.cur_price if tp.cur_price > 0 else (mine.cur_price if mine else 0.0)
-            shares = (overage_usd / price) if price > 0 else 0.0
-            if mine:
-                shares = min(shares, mine.size)
+        else:  # gap_shares < 0 -> trim toward the target's (smaller) share count
+            sell_shares = min(-gap_shares, my_shares)
+            # Cap the trim by the per-trade USD breaker.
+            if price > 0 and sell_shares * price > inp.max_per_trade_usd:
+                sell_shares = inp.max_per_trade_usd / price
+                sell_shares = min(sell_shares, my_shares)
             decisions.append(Decision(
                 kind=SELL, token_id=tp.asset, title=tp.title, outcome=tp.outcome,
-                usd=overage_usd, shares=shares, cur_price=tp.cur_price,
-                reason=f"trim to close ${gap:,.2f} gap (weight {weight:.3%})",
+                usd=sell_shares * price, shares=sell_shares, cur_price=tp.cur_price,
+                reason=(f"trim {sell_shares:,.2f} sh toward target {desired_shares:,.2f} "
+                        f"(have {my_shares:,.2f})"),
             ))
 
     # --- Step 5: positions the target no longer holds ------------------------

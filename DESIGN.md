@@ -46,25 +46,39 @@ recomputes everything from scratch; there is no saved position ledger or accumul
 
 ## 3. Strategy logic (what happens each cycle)
 
+**Sizing model (share-based mirror).** We hold the same FRACTION of our money in each
+position that the target holds of his. `K = my_capital / TARGET_EQUITY_USD`;
+`desired_shares = K × his_shares`. We close the gap measured in **shares**, not dollars —
+this is the core fix: a position's share count only moves when someone actually **trades**,
+so a price swing alone never opens a gap (no cap-churn, no single-position blind spot).
+
 1. **Fetch** target positions + my positions (Data API) and my USDC cash (CLOB).
-2. **Bankroll** = `min(cash + Σ my position values, MAX_BANKROLL_USD)` — live, capped.
-3. **Live value** = Σ `current_value` of the target's **tradeable** positions (resolved
-   excluded). This is the denominator for weights (Improvement #1). The cycle log prints
-   `target value $TOTAL total / $LIVE live | scale = bankroll/LIVE`.
+2. **my_capital** = `min(realized_capital, MAX_BANKROLL_USD)` where
+   `realized_capital = cash + Σ(cost-basis of my LIVE positions) + Σ(value of my RESOLVED
+   positions)`. Live bets use **cost basis** (`size × avg_price` = what I paid) so a price
+   wiggle on an open position does NOT change my_capital → no churn. Resolved bets use
+   current_value (pending redemption), so my_capital grows on a **realized win** and shrinks
+   on a **realized loss** ("win $100 → play with $400"). The cap binding no longer churns
+   (cost basis is price-stable).
+3. **K = my_capital / TARGET_EQUITY_USD.** `TARGET_EQUITY_USD` is YOUR estimate of the
+   target's total net worth (cash + positions) — his idle cash is unreadable (see §8), so you
+   supply it. The cycle log prints `target live $LIVE | my_capital $X | equity est $E | K`.
 4. **For each target position:**
    - **Resolved/decided → SKIP.** `gates.is_tradeable` = NOT (redeemable OR price ≥0.98 OR
      price ≤0.02). NOTE: `endDate` is deliberately NOT used (it's a date-only field that would
      mark a live game "expired" all day).
-   - `weight = position.current_value / live_value`; `desired = weight × bankroll`;
-     `gap = desired − my_holding_value`.
-   - **`|gap| < MIN_ORDER_USD` → NOOP** (do nothing; it self-corrects next cycles).
-   - **gap > 0 (buy/add):**
+   - `desired_shares = K × his_shares`; `gap_shares = desired_shares − my_shares`. The gap is
+     converted to USD (`gap_shares × price`) only to apply the dollar min/per-trade caps and
+     to size the buy — price is a reference, never a trigger.
+   - **`|gap_usd| < MIN_ORDER_USD` → NOOP** (do nothing; it self-corrects next cycles).
+   - **gap_shares > 0 (buy/add — he opened or scaled IN):**
      - **Retained-upside gate (Improvement #2):** `retained = (1−cur)/(1−target_entry)`. If
        `retained < MIN_RETAINED_UPSIDE` → **RUNUP** skip (don't chase a run-up). `0` disables.
      - else **BUY** → in `run.py _handle_buy`, the **slippage gate**: estimate average fill by
        walking the **live order book**, compare to the **live midpoint × (1+ENTRY_SLIPPAGE_X)**.
        If the est. fill exceeds that, **SKIP** (don't overpay vs the current market).
-   - **gap < 0 (trim) → SELL** the overage (no slippage gate on exits).
+   - **gap_shares < 0 (trim — he scaled OUT) → SELL** `min(|gap_shares|, my_shares)`, capped
+     by MAX_PER_TRADE_USD (no slippage gate on exits).
 5. **Positions the target no longer holds** (in my book but not target's):
    - live market → **SELL** (mirror full exit).
    - resolved market → **HOLD** for redemption (never fire-sale a dead/extreme book).
@@ -84,8 +98,12 @@ recomputes everything from scratch; there is no saved position ledger or accumul
 - **Target-vs-holdings:** compare what I *should* hold (target's weight × my bankroll) to what
   I *do* hold; the difference is the gap; close it if it's ≥ the minimum. One comparison
   naturally handles opening, adding, trimming, and closing. No state kept between cycles.
-- **weight / scale:** `weight` = a position's value ÷ the target's **live** value. `scale` (in
-  the log) = bankroll ÷ live value = the per-dollar multiplier applied to the target's book.
+- **K (scale) / my_capital:** `K = my_capital / TARGET_EQUITY_USD` — the fraction of MY money
+  I put into a position per unit the target puts of his. We hold `K × his_shares`. `my_capital`
+  = cash + cost-basis of my live bets + value of my resolved bets (realized equity; see §3.2).
+  *(Historical note: the bot used to size by dollar-weight over the target's live value —
+  `weight = value ÷ live_value`, `desired = weight × bankroll` — which caused the two flaws in
+  §7.3. Replaced by the share-based mirror.)*
 - **Complete set:** 1 "Yes" + 1 "No" share of the *same* market = guaranteed **$1** at
   resolution (one side pays $1, the other $0). So a matched Yes/No pair is **cash-like**. This
   is the basis of the hedge-netting idea (§7).
@@ -127,20 +145,22 @@ multiple bots run from identical code — each folder has its own `.env`.
 | Param | Default | Meaning |
 |---|---|---|
 | `TARGET_WALLET` | "" | target's 0x proxy wallet (NOT username) |
+| `TARGET_EQUITY_USD` | 0.0 | **YOUR estimate of the target's net worth** (cash+positions). Sizing denominator: `K = my_capital / TARGET_EQUITY_USD`. **Required (>0) or the bot refuses to start.** Estimate ≈ his biggest recent bet, rounded up; errors fail safe (too high → trade smaller). .env-overridable |
 | `POLL_INTERVAL_SEC` | 60 | seconds between syncs (loop mode) |
 | `DRY_RUN` | True | True = log only; committed value is ALWAYS True (safety convention) |
 | `ENTRY_SLIPPAGE_X` | 0.10 | skip buy if est. fill > live mid × (1+X) |
 | `MIN_ORDER_USD` | 1.0 | ignore gaps smaller than this; **.env-overridable, floored at $1**. RAISE it to cut churn (won't rebalance tiny gaps) |
 | `MIN_RETAINED_UPSIDE` | 0.70 | min fraction of target's upside-to-$1 to enter; 0 disables |
 | `RESOLVED_PRICE_HIGH/LOW` | 0.98/0.02 | prices at/beyond = decided |
-| `MAX_BANKROLL_USD` | (set ~3–5× real) | PERMANENT bankroll circuit breaker — never remove |
+| `MAX_BANKROLL_USD` | (set ~3–5× real) | PERMANENT cap on my_capital — never remove (no longer churns: my_capital is cost-basis, price-stable) |
 | `MAX_PER_TRADE_USD` | (set modest) | PERMANENT per-order circuit breaker — never remove |
 | `SIGNATURE_TYPE` | 1 | 1 = email/Magic proxy account |
 | `CHAIN_ID` | 137 | Polygon |
 
 `.env` keys: `PK_PRIVATE_KEY`, `PK_FUNDER` (your proxy/funder 0x), and optional overrides:
-`TARGET_WALLET`, `DRY_RUN`, `MAX_BANKROLL_USD`, `MAX_PER_TRADE_USD`, `MIN_ORDER_USD` (floor $1),
-`MIN_RETAINED_UPSIDE`, `BOT_LABEL`, `VERBOSE`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
+`TARGET_WALLET`, `TARGET_EQUITY_USD`, `DRY_RUN`, `MAX_BANKROLL_USD`, `MAX_PER_TRADE_USD`,
+`MIN_ORDER_USD` (floor $1), `MIN_RETAINED_UPSIDE`, `BOT_LABEL`, `VERBOSE`,
+`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
 
 ---
 
@@ -190,26 +210,26 @@ TARGET_WALLET=0x... DRY_RUN=true VERBOSE=true venv/bin/python run.py --once > /t
    `strategy.py` rewrite. Recommendation: prefer 2b unless capital is too scarce to split. Also
    keep a SEPARATE account for your own manual bets so the bot never insta-sells them.
 
-3. **Price-move churn under a binding bankroll cap (CONFIRMED real, 2026-06-06 — high priority).**
-   When account value > `MAX_BANKROLL_USD` (cap binds), bankroll is frozen, so as prices move the
-   bot **SELLS positions that rose and BUYS positions that fell — even if the target never trades.**
-   Math: with the cap binding, `desired = weight × frozen_cap` grows slower than the holding (which
-   grows with the full price), so a riser's gap goes negative → sell; a faller's goes positive →
-   buy. In markets resolving to 0/1 (sports) this is **value-destructive** (sell the leg heading to
-   $1, buy the leg heading to $0 — it trimmed the Phillies winner on the way up). WITHOUT the cap
-   binding, pure price moves **net out** (no churn) — so the cap is the cause. Mitigations: (a) raise
-   `MIN_ORDER_USD` band to absorb small drifts [now]; (b) set `MAX_BANKROLL_USD` above account value
-   so the cap never binds [kills price-churn but loses the circuit-breaker — trade-off]. **PROPER FIX
-   (future):** rebalance only when the TARGET's share count actually changes, not on price moves
-   (needs tracking target share deltas — a redesign of the gap logic). **This SAME redesign
-   also fixes the single-position scale-in/out blind spot (user obs 2026-06-06):** when the
-   target holds only ONE position its weight is always 100%, so the bot stays fully invested
-   and CANNOT mirror the target batching in (buying more on conviction) or trimming defensively
-   (selling part on a decline) — the weight never moves. Mirroring his actual share-count
-   changes would capture these corrections. The cleanest version (mirror his fraction of TOTAL
-   account incl. cash) is blocked because his cash isn't readable; so the path is share-delta
-   tracking. Both cap-churn and this blind spot are symptoms of weight-based mirroring discarding
-   the absolute-size signal.
+3. **✅ FIXED (2026-06-06) — price-move churn + single-position blind spot.** Both were symptoms
+   of the old **dollar-weight** mirroring (size = `weight × bankroll`), which reacted to PRICE:
+   - *Cap-churn:* with `MAX_BANKROLL_USD` binding, `desired = weight × frozen_cap` grew slower than
+     a holding's value, so risers looked overweight → **SELL**, fallers underweight → **BUY**, even
+     when the target never traded (it trimmed the Phillies/Andreeva winners on the way up).
+   - *Single-position blind spot:* a lone position is always 100% weight, so the bot couldn't see
+     the target batching in / trimming out, and a tiny $9.82 lone live bet got the whole bankroll.
+
+   **The fix (now in code):** mirror the target's **share counts**, not dollar-weights —
+   `desired_shares = K × his_shares`, `K = my_capital / TARGET_EQUITY_USD`. Share counts only move
+   when someone actually trades, so price swings no longer open a gap (churn gone), and scale-in/out
+   is captured directly (the share count moves). The "how big is he" denominator we couldn't read
+   (his cash) is supplied manually as `TARGET_EQUITY_USD`; a tiny lone bet now maps to `K × small`
+   → NOOP. `my_capital` uses **cost basis** for live bets (price-stable → no churn) and realized
+   value for resolved bets (so profit grows the playing field). `MAX_BANKROLL_USD` stays as a pure
+   safety cap and no longer churns. See §3, `strategy.compute_plan` / `realized_capital`, and the
+   regression tests `test_price_move_alone_is_noop_does_not_trim_winner`,
+   `test_target_scales_out_is_trim_sell`, `test_reckless_tiny_single_position_is_ignored`.
+   **Open follow-up:** `TARGET_EQUITY_USD` is manual — a future improvement is to auto-estimate the
+   target's size (e.g. from his largest deployments over a trailing window) so it needs no babysitting.
 4. **(minor) Sell-side slippage floor** — discussed, decided AGAINST (refusing to sell a truly
    collapsing position rides it to zero; the resolved-filter already prevents the worst
    fire-sales). Could add a wide ~30–40% "broken book" guard behind a flag if ever wanted.

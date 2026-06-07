@@ -167,6 +167,7 @@ Restart the agent. It will now place real market orders.
 | Parameter | Default | Meaning |
 |---|---|---|
 | `TARGET_WALLET` | `""` | Target's 0x proxy wallet to copy |
+| `TARGET_EQUITY_USD` | `0.0` | **Your estimate of the target's net worth** (cash+positions). Positions size as `K = my_capital / TARGET_EQUITY_USD`. **Required (>0)** — the bot refuses to start without it. Estimate ≈ his biggest recent bet, rounded up |
 | `POLL_INTERVAL_SEC` | `60` | Seconds between syncs |
 | `DRY_RUN` | `True` | `True` = log only, no real orders |
 | `ENTRY_SLIPPAGE_X` | `0.10` | Skip a buy if est. avg fill > **live order-book mid** × (1+X) |
@@ -209,9 +210,19 @@ grep -c "SKIP" /tmp/inspect.log ; grep -c "NOOP" /tmp/inspect.log ; grep "BUY" /
 
 ## How it behaves (important nuances)
 
-- **Weights use the target's LIVE value only.** The denominator is the sum of the target's
-  *tradeable* positions; resolved/decided ones are excluded so they don't inflate the book and
-  dilute every weight into NOOPs. The cycle log shows `target value $X total / $Y live`.
+- **It mirrors the target's SHARE counts, not dollar-weights.** We hold
+  `desired_shares = K × his_shares`, where `K = my_capital / TARGET_EQUITY_USD` (your estimate
+  of his net worth). Because share counts only change when someone actually **trades**, a price
+  move alone never makes the bot trade — so it won't trim a winner or chase a dip just because
+  the price wiggled, and it follows the target scaling a position in or out. A tiny lone bet of
+  his maps to `K × small` → nothing, instead of grabbing your whole bankroll.
+
+- **`my_capital` grows on realized profit, not on paper swings.** It's your cash + what you
+  *paid* for your open bets + the value of your resolved bets. Open positions are counted at
+  cost, so an unrealized price swing doesn't change it (no churn); when a bet **wins and
+  resolves**, it converts to cash and your playing money grows ("win $100 → play with $400").
+  `MAX_BANKROLL_USD` is a safety cap on this figure. The cycle log shows
+  `my_capital $X | equity est $E | K`.
 
 - **Don't-chase gate (`MIN_RETAINED_UPSIDE`).** A buy is skipped (`RUNUP`) if the price has
   already run up so far past the target's entry that you'd keep less than this fraction of the

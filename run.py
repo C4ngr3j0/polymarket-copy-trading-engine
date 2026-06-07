@@ -34,43 +34,45 @@ log = get_logger()
 def run_cycle(client: PolyClient, s) -> None:
     # 1. target positions
     target = fetch_positions(s.data_api, s.target_wallet)
-    # 2. my positions + cash -> live bankroll (capped by permanent circuit breaker)
+    # 2. my positions + cash -> my_capital (realized-equity; capped by circuit breaker).
+    #    Cost-basis for live bets (price-stable -> no churn) + value for resolved bets
+    #    (realized P&L). See strategy.realized_capital.
     mine = fetch_positions(s.data_api, s.funder)
     cash = client.get_cash_balance()
-    raw_bankroll = cash + sum(p.current_value for p in mine)
-    bankroll = min(raw_bankroll, s.max_bankroll_usd)
+    raw_capital = strategy.realized_capital(
+        mine, cash, price_high=s.resolved_price_high, price_low=s.resolved_price_low,
+    )
+    my_capital = min(raw_capital, s.max_bankroll_usd)
 
-    # Target's TOTAL value (all positions) vs LIVE value (tradeable only). Weights are
-    # normalized over LIVE value (Improvement #1) so resolved/decided positions don't
-    # inflate the book. scale = bankroll / live (the real per-$ multiplier).
+    # Target's live (tradeable) value — context for the log only; sizing uses the
+    # estimated equity, not this. K = my_capital / target_equity = my fraction-per-his.
     # Pre-format with f-strings: %-style logging does not support the ',' thousands flag.
-    target_value = sum(p.current_value for p in target)
     live_value = sum(
         p.current_value for p in target
         if gates.is_tradeable(p.cur_price, p.redeemable, p.end_date,
                               price_high=s.resolved_price_high,
                               price_low=s.resolved_price_low)
     )
-    scale = f"{bankroll / live_value:.6f}" if live_value > 0 else "n/a"
+    k = my_capital / s.target_equity_usd if s.target_equity_usd > 0 else 0.0
 
-    capped = " (CAPPED by MAX_BANKROLL_USD)" if raw_bankroll > s.max_bankroll_usd else ""
+    capped = " (CAPPED by MAX_BANKROLL_USD)" if raw_capital > s.max_bankroll_usd else ""
     log.info(
-        "Cycle: target=%d positions | me=%d positions | "
-        "target value $%s total / $%s live | cash $%.2f | bankroll $%.2f%s | scale %s",
-        len(target), len(mine), f"{target_value:,.2f}", f"{live_value:,.2f}",
-        cash, bankroll, capped, scale,
+        "Cycle: target=%d positions | me=%d positions | target live $%s | "
+        "cash $%.2f | my_capital $%.2f%s | equity est $%s | K %.6g",
+        len(target), len(mine), f"{live_value:,.2f}",
+        cash, my_capital, capped, f"{s.target_equity_usd:,.0f}", k,
     )
 
     # 3-5. compute the plan
     plan = strategy.compute_plan(strategy.PlanInputs(
         target_positions=target,
         my_positions=mine,
-        my_bankroll=bankroll,
+        my_capital=my_capital,
+        target_equity=s.target_equity_usd,
         min_order_usd=s.min_order_usd,
         max_per_trade_usd=s.max_per_trade_usd,
         price_high=s.resolved_price_high,
         price_low=s.resolved_price_low,
-        live_value=live_value,
         min_retained_upside=s.min_retained_upside,
     ))
 

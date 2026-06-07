@@ -29,6 +29,24 @@ and funder address live in `.env` (see .env.example). This file is safe to commi
 TARGET_WALLET = "0x0000000000000000000000000000000000000003"
 
 # ---------------------------------------------------------------------------
+# Target's total net worth (cash + positions) — YOUR estimate, in USD
+# ---------------------------------------------------------------------------
+# We size every position as the SAME fraction of YOUR money that the target
+# commits of HIS: K = my_capital / TARGET_EQUITY_USD, then we hold K x (his
+# shares). So if he puts 76% of his wealth on a bet, you put ~76% of yours.
+#
+# His idle cash is NOT readable anywhere (verified — on-chain balance and the
+# Data API both hide it), so YOU supply this number. Estimate it as roughly his
+# biggest recent bet, rounded UP (he's at least that big, plus dry powder).
+#   - Errors fail SAFE: guess too HIGH -> you trade smaller (conservative).
+#     Only guessing too low makes you over-deploy. When unsure, round up.
+#   - It's a dial, not a precise calibration: if the bot sits on idle cash while
+#     he's clearly heavily invested, lower it; if it deploys too hard, raise it.
+# 0 = unset -> the bot refuses to start (forces a conscious choice). Override
+# per-bot in .env with TARGET_EQUITY_USD.
+TARGET_EQUITY_USD = 0.0
+
+# ---------------------------------------------------------------------------
 # Loop timing
 # ---------------------------------------------------------------------------
 POLL_INTERVAL_SEC = 60          # how often to re-sync to the target (seconds)
@@ -61,14 +79,19 @@ RESOLVED_PRICE_LOW = 0.02
 # ---------------------------------------------------------------------------
 # Bankroll & PERMANENT circuit breakers (never remove these)
 # ---------------------------------------------------------------------------
-# Bankroll = live total account value (USDC cash + current value of my positions),
-# recomputed every cycle.
-BANKROLL_MODE = "live"
+# my_capital = cash + cost-basis of my LIVE positions + value of my RESOLVED
+# positions. Cost-basis (what I PAID) is used for live bets so a price wiggle on
+# an open position does NOT change my_capital -> no churn / no trimming winners.
+# When a bet WINS and resolves it converts to (higher) value/cash, so my_capital
+# grows on realized profit and shrinks on realized loss ("win $100 -> play with
+# $400"). This is the "my money" half of K = my_capital / TARGET_EQUITY_USD.
+BANKROLL_MODE = "realized"
 
-# Hard cap on the bankroll figure used for scaling. This is a permanent safety rail,
-# NOT a test-phase setting. Set it to roughly 3-5x your real intended bankroll:
-# high enough never to bind in normal operation, low enough to bound a runaway caused
-# by a balance-read bug, a bad API response, or a fat-finger deposit.
+# Hard cap on my_capital. Permanent safety rail, NOT a test-phase setting. Because
+# my_capital is now cost-basis (price-stable), this cap binding no longer causes
+# churn. Set it to roughly 3-5x your real intended capital: high enough never to
+# bind in normal operation, low enough to bound a runaway from a balance-read bug,
+# a bad API response, or a fat-finger deposit.
 MAX_BANKROLL_USD = 100
 
 # Hard cap on any single order's USD size. Also permanent — bounds one bad order.

@@ -25,12 +25,6 @@ def pos(asset, value, *, size=None, cur=0.5, avg=None, redeemable=False, end="",
 HI, LO = 0.98, 0.02
 
 
-def _live_value(target):
-    return sum(p.current_value for p in target
-               if gates.is_tradeable(p.cur_price, p.redeemable, p.end_date,
-                                     price_high=HI, price_low=LO))
-
-
 # ---- is_tradeable -----------------------------------------------------------
 def test_is_tradeable_live():
     assert gates.is_tradeable(0.5, False, "", price_high=HI, price_low=LO) is True
@@ -102,12 +96,16 @@ def test_avg_fill_insufficient_liquidity():
     assert round(est.filled_usd, 2) == 4.0
 
 
-# ---- compute_plan: open / add / trim / close / resolved ---------------------
-def base_inputs(target, mine, bankroll=100.0, min_retained_upside=0.0):
+# ---- compute_plan: share-based mirror (K = my_capital / target_equity) ------
+# Most tests below use my_capital=100, target_equity=1000 -> K=0.1, i.e. we hold
+# 10% of the target's share count in each position.
+def base_inputs(target, mine, my_capital=100.0, target_equity=1000.0,
+                min_retained_upside=0.0, max_per_trade_usd=50.0):
     return strategy.PlanInputs(
-        target_positions=target, my_positions=mine, my_bankroll=bankroll,
-        min_order_usd=1.0, max_per_trade_usd=50.0, price_high=HI, price_low=LO,
-        live_value=_live_value(target), min_retained_upside=min_retained_upside,
+        target_positions=target, my_positions=mine,
+        my_capital=my_capital, target_equity=target_equity,
+        min_order_usd=1.0, max_per_trade_usd=max_per_trade_usd,
+        price_high=HI, price_low=LO, min_retained_upside=min_retained_upside,
     )
 
 
@@ -116,47 +114,78 @@ def kinds_for(plan, asset):
 
 
 def test_open_new_position_is_buy():
-    # target 100% in asset A; I hold nothing; bankroll 100 -> want $100, gap +100
-    plan = strategy.compute_plan(base_inputs([pos("A", 1000)], []))
+    # K=0.1; target holds 100 sh of A @ 0.5; I hold 0 -> want 10 sh, gap +$5 -> BUY $5
+    plan = strategy.compute_plan(base_inputs([pos("A", 50, size=100, cur=0.5)], []))
     d = kinds_for(plan, "A")[0]
     assert d.kind == strategy.BUY
-    assert round(d.usd, 2) == 50.0  # capped by max_per_trade_usd
+    assert round(d.usd, 2) == 5.0
 
 
-def test_add_to_existing_is_buy():
-    # target all in A; I already hold $30 of A; want $100 -> gap +70 -> capped 50
-    plan = strategy.compute_plan(base_inputs([pos("A", 1000)], [pos("A", 30)]))
+def test_buy_is_capped_by_max_per_trade():
+    # K=0.3 (cap=300/1000); target 1000 sh @ 0.5 -> want 300 sh = $150, capped to $50
+    plan = strategy.compute_plan(
+        base_inputs([pos("A", 500, size=1000, cur=0.5)], [], my_capital=300.0))
+    d = kinds_for(plan, "A")[0]
+    assert d.kind == strategy.BUY
+    assert round(d.usd, 2) == 50.0
+
+
+def test_add_to_existing_is_buy_when_target_scales_in():
+    # FLAW B fix (scale-in): target doubles 100 -> 200 sh; I hold 10 -> want 20 -> BUY
+    plan = strategy.compute_plan(
+        base_inputs([pos("A", 100, size=200, cur=0.5)], [pos("A", 5, size=10, cur=0.5)]))
     d = kinds_for(plan, "A")[0]
     assert d.kind == strategy.BUY
 
 
-def test_overweight_is_trim_sell():
-    # target all in A; I hold $80 of A; want $100... that's still a buy. Make me overweight:
-    # target splits A/B 50/50 so want $50 in A; I hold $90 -> gap -40 -> SELL
-    plan = strategy.compute_plan(base_inputs([pos("A", 500), pos("B", 500)],
-                                             [pos("A", 90)]))
+def test_target_scales_out_is_trim_sell():
+    # FLAW B fix (scale-out): target trims 100 -> 50 sh; I hold 10 -> want 5 -> SELL ~5
+    plan = strategy.compute_plan(
+        base_inputs([pos("A", 25, size=50, cur=0.5)], [pos("A", 5, size=10, cur=0.5)]))
     d = kinds_for(plan, "A")[0]
     assert d.kind == strategy.SELL
     assert d.shares > 0
 
 
+def test_price_move_alone_is_noop_does_not_trim_winner():
+    # FLAW A fix (the Andreeva case): target HELD (100 sh, unchanged); I hold the
+    # matching 10 sh. Price ran 0.5 -> 0.9. In dollars I'd look "overweight" and trim,
+    # but in SHARES the gap is 0 -> NOOP. The winner is NOT sold.
+    plan = strategy.compute_plan(
+        base_inputs([pos("A", 90, size=100, cur=0.9)], [pos("A", 9, size=10, cur=0.9)]))
+    d = kinds_for(plan, "A")[0]
+    assert d.kind == strategy.NOOP
+
+
+def test_reckless_tiny_single_position_is_ignored():
+    # FLAW C / Karen Bass fix: target's ONLY live bet is a tiny $10 (20 sh @ 0.5) but
+    # his equity is $1M. K = 300/1M -> desired 0.006 sh = ~$0.003 < min -> NOOP.
+    # (Old live-only weighting gave it 100% weight and deployed the whole bankroll.)
+    plan = strategy.compute_plan(base_inputs(
+        [pos("A", 10, size=20, cur=0.5)], [], my_capital=300.0, target_equity=1_000_000.0))
+    d = kinds_for(plan, "A")[0]
+    assert d.kind == strategy.NOOP
+
+
 def test_small_gap_is_noop():
-    # want $50 in A, hold $49.5 -> gap $0.50 < min $1 -> NOOP
-    plan = strategy.compute_plan(base_inputs([pos("A", 500), pos("B", 500)],
-                                             [pos("A", 49.5)]))
+    # want 10 sh, hold 9.9 -> gap 0.1 sh = $0.05 < min $1 -> NOOP
+    plan = strategy.compute_plan(
+        base_inputs([pos("A", 50, size=100, cur=0.5)], [pos("A", 4.95, size=9.9, cur=0.5)]))
     d = kinds_for(plan, "A")[0]
     assert d.kind == strategy.NOOP
 
 
 def test_target_resolved_is_skipped_not_traded():
-    plan = strategy.compute_plan(base_inputs([pos("A", 1000, redeemable=True)], []))
+    plan = strategy.compute_plan(
+        base_inputs([pos("A", 1000, size=2000, redeemable=True)], []))
     d = kinds_for(plan, "A")[0]
     assert d.kind == strategy.SKIP
 
 
 def test_exit_live_market_is_sell():
     # target holds nothing in B; I hold $40 of B in a LIVE market -> mirror full exit
-    plan = strategy.compute_plan(base_inputs([pos("A", 1000)], [pos("B", 40, cur=0.5)]))
+    plan = strategy.compute_plan(
+        base_inputs([pos("A", 50, size=100, cur=0.5)], [pos("B", 40, size=80, cur=0.5)]))
     d = kinds_for(plan, "B")[0]
     assert d.kind == strategy.SELL
 
@@ -180,16 +209,35 @@ def test_exit_resolved_market_is_held_for_redemption():
     assert d.kind == strategy.HOLD_REDEEM
 
 
-# ---- Improvement #1: weights normalized over LIVE (tradeable) value only ----
-def test_live_normalization_excludes_resolved_from_denominator():
-    # Target: A live $100, B resolved $300. Live value = $100 (A only), NOT $400.
-    # So A's weight = 100% of live -> desired = $40 (not 25% of $400 = $10).
-    target = [pos("A", 100, cur=0.50), pos("B", 300, cur=0.50, redeemable=True)]
-    plan = strategy.compute_plan(base_inputs(target, [], bankroll=40.0))
+# ---- resolved target positions don't affect live sizing ---------------------
+def test_resolved_target_position_is_skipped_and_does_not_change_sizing():
+    # Target: A live (100 sh @ 0.5), B resolved (600 sh). B is SKIP; A is sized purely
+    # off K x his_shares (K=0.1 -> 10 sh = $5), independent of the resolved B. Under the
+    # OLD live-only weighting this kind of degenerate book amplified sizing; now it can't.
+    target = [pos("A", 50, size=100, cur=0.50),
+              pos("B", 300, size=600, cur=0.50, redeemable=True)]
+    plan = strategy.compute_plan(base_inputs(target, []))
     a = kinds_for(plan, "A")[0]
     assert a.kind == strategy.BUY
-    assert round(a.usd, 2) == 40.0                 # full bankroll into the only live bet
+    assert round(a.usd, 2) == 5.0
     assert kinds_for(plan, "B")[0].kind == strategy.SKIP
+
+
+# ---- realized_capital: cost-basis for live, value for resolved ---------------
+def test_realized_capital_uses_cost_basis_for_live_positions():
+    # Live: 100 sh @ avg 0.40 (cost $40), now priced 0.90 (value $90). Counts the COST
+    # ($40), NOT the unrealized $90 -> a price wiggle can't move my_capital (no churn).
+    p = pos("A", 90, size=100, cur=0.90, avg=0.40)
+    cap = strategy.realized_capital([p], 10.0, price_high=HI, price_low=LO)
+    assert round(cap, 2) == 50.0                   # 10 cash + 40 cost basis
+
+
+def test_realized_capital_counts_resolved_at_value():
+    # Resolved winner: 100 sh, value $95 (pending redemption). Counts the $95 -> realized
+    # profit grows my_capital ("win $100 -> play with more"), unlike the $40 it cost.
+    p = pos("A", 95, size=100, cur=0.95, avg=0.40, redeemable=True)
+    cap = strategy.realized_capital([p], 10.0, price_high=HI, price_low=LO)
+    assert round(cap, 2) == 105.0                  # 10 cash + 95 resolved value
 
 
 # ---- Improvement #2: retained-upside ("don't chase") gate -------------------

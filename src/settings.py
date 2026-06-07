@@ -6,8 +6,8 @@ Secrets come from .env (PK_PRIVATE_KEY, PK_FUNDER). Tunables come from config.py
 PER-BOT OVERRIDES: when running several bots from the same code (one folder each),
 a few settings can be overridden per-bot via that folder's .env, so the code stays
 identical across bots and only .env differs. Environment value wins; if absent, the
-config.py value is used. Overridable: TARGET_WALLET, DRY_RUN, MAX_BANKROLL_USD,
-MAX_PER_TRADE_USD, plus BOT_LABEL (for crash alerts).
+config.py value is used. Overridable: TARGET_WALLET, TARGET_EQUITY_USD, DRY_RUN,
+MAX_BANKROLL_USD, MAX_PER_TRADE_USD, plus BOT_LABEL (for crash alerts).
 
 Validation fails loudly with actionable messages so a beginner knows what to fix.
 """
@@ -33,6 +33,9 @@ class Settings:
     # identity / who to copy
     bot_label: str
     target_wallet: str
+    # YOUR estimate of the target's total net worth (cash + positions), USD.
+    # Sizing denominator: K = my_capital / target_equity_usd.
+    target_equity_usd: float
     # timing
     poll_interval_sec: int
     # safety
@@ -97,6 +100,8 @@ def load_settings() -> Settings:
     dry_run = _env_bool("DRY_RUN", bool(config.DRY_RUN))
     max_bankroll_usd = _env_float("MAX_BANKROLL_USD", float(config.MAX_BANKROLL_USD))
     max_per_trade_usd = _env_float("MAX_PER_TRADE_USD", float(config.MAX_PER_TRADE_USD))
+    target_equity_usd = _env_float("TARGET_EQUITY_USD",
+                                   float(getattr(config, "TARGET_EQUITY_USD", 0.0)))
 
     errors: list[str] = []
     if not private_key:
@@ -108,6 +113,13 @@ def load_settings() -> Settings:
             "TARGET_WALLET must be the target's 0x... proxy wallet address "
             "(set it in .env or config.py; not the @username)."
         )
+    if target_equity_usd <= 0:
+        errors.append(
+            "TARGET_EQUITY_USD must be > 0 — your estimate of the target's total net "
+            "worth (cash + positions), in USD. Positions size as K = my_capital / "
+            "TARGET_EQUITY_USD, so the bot cannot size without it. Estimate it as roughly "
+            "the target's biggest recent bet rounded up; set it in .env or config.py."
+        )
     if errors:
         raise ConfigError("Configuration problems:\n  - " + "\n  - ".join(errors))
 
@@ -118,6 +130,7 @@ def load_settings() -> Settings:
         funder=funder,
         bot_label=bot_label,
         target_wallet=target_wallet,
+        target_equity_usd=target_equity_usd,
         poll_interval_sec=int(config.POLL_INTERVAL_SEC),
         dry_run=dry_run,
         verbose=_env_bool("VERBOSE", False),
