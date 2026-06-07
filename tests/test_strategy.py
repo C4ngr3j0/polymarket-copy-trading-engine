@@ -5,11 +5,13 @@ Run with:  python -m pytest -q
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src import gates, strategy
 from src.data_api import Position
-from src.polymarket import floor_2dp
+from src.polymarket import floor_2dp, _with_retry
 
 
 def pos(asset, value, *, size=None, cur=0.5, avg=None, redeemable=False, end="",
@@ -50,6 +52,27 @@ def test_is_tradeable_ignores_enddate():
                               price_high=HI, price_low=LO) is True
     assert gates.is_tradeable(0.575, False, "2000-01-01T00:00:00Z",
                               price_high=HI, price_low=LO) is True
+
+
+# ---- _with_retry (transient network blip -> no false crash alert) -----------
+def test_with_retry_succeeds_after_transient_blips():
+    # Fails twice (network blip), succeeds on the 3rd try -> returns value, no raise.
+    calls = {"n": 0}
+    def flaky():
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise RuntimeError("Request exception!")
+        return "ok"
+    assert _with_retry(flaky, "test read", attempts=3, sleep=lambda s: None) == "ok"
+    assert calls["n"] == 3
+
+
+def test_with_retry_raises_after_exhausting_attempts():
+    # A sustained outage still raises after the attempts (so it correctly alerts).
+    def always_down():
+        raise RuntimeError("network down")
+    with pytest.raises(RuntimeError):
+        _with_retry(always_down, "test read", attempts=3, sleep=lambda s: None)
 
 
 # ---- retained_upside (don't-chase metric) -----------------------------------

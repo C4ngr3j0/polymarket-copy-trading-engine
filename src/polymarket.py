@@ -44,6 +44,28 @@ BUY = "BUY"
 SELL = "SELL"
 
 
+def _with_retry(fn, what: str, *, attempts: int = 3, sleep=time.sleep):
+    """Run a network read, retrying a few times on a transient blip.
+
+    The SDK reports a momentary network drop as `PolyApiException(status_code=None,
+    'Request exception!')` — no HTTP response came back, nothing to do with the account.
+    A single such blip on one cron cycle used to crash the `--once` run and fire a (false)
+    Telegram crash alert, even though the next cycle recovered. Retrying absorbs the blip.
+    A genuinely sustained outage still raises after the attempts — and SHOULD alert then.
+    Mirrors the retry already used by `_authenticate`. `sleep` is injectable for tests.
+    """
+    last_err: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001 - retry on any transient read error
+            last_err = e
+            log.warning("%s attempt %d/%d failed (%r) — retrying", what, attempt + 1, attempts, e)
+            if attempt < attempts - 1:
+                sleep(1.5 * (attempt + 1))
+    raise last_err  # type: ignore[misc]
+
+
 def floor_2dp(amount: float) -> float:
     """Round an order amount DOWN to 2 decimals using exact decimal math.
 
@@ -117,7 +139,8 @@ class PolyClient:
     def get_cash_balance(self) -> float:
         """Return USDC collateral balance in dollars."""
         params = BalanceAllowanceParams(asset_type=AssetType.COLLATERAL)
-        resp = self.client.get_balance_allowance(params)
+        resp = _with_retry(lambda: self.client.get_balance_allowance(params),
+                           "cash-balance read")
         # V2 returns {"balance": "<base units>", "allowances": {...}}; USDC has 6 decimals.
         raw = resp.get("balance", 0) if isinstance(resp, dict) else getattr(resp, "balance", 0)
         try:
@@ -133,7 +156,7 @@ class PolyClient:
         for the live midpoint reference (the price the order ACTUALLY executes against).
         `gates.estimate_avg_fill` sorts internally, so ordering here doesn't matter.
         """
-        book = self.client.get_order_book(token_id)
+        book = _with_retry(lambda: self.client.get_order_book(token_id), "order-book read")
         return self._levels(book, "asks"), self._levels(book, "bids")
 
     @staticmethod
