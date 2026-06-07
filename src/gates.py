@@ -40,6 +40,22 @@ def is_tradeable(
     return True
 
 
+def retained_upside(price: float, entry: float) -> float:
+    """Fraction of the target's win-prize (upside-to-$1) still left at `price`.
+
+    `retained = (1 - price) / (1 - entry)` — how much of the target's remaining upside
+    you'd still keep by entering at `price` vs their entry. Higher = more left; below the
+    MIN_RETAINED_UPSIDE floor = the move already happened (don't chase = RUNUP).
+
+    Pass the price you will ACTUALLY pay (the live average fill), not the laggy Data API
+    price — they diverge in fast markets and a stale price lets a run-up slip through.
+    Returns 1.0 for a degenerate entry (>=1.0 or <0) so the gate never blocks on bad data.
+    """
+    if not (0.0 <= entry < 1.0):
+        return 1.0
+    return (1.0 - price) / (1.0 - entry)
+
+
 @dataclass
 class FillEstimate:
     avg_price: float        # average fill price over the shares actually fillable

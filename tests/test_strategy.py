@@ -52,6 +52,28 @@ def test_is_tradeable_ignores_enddate():
                               price_high=HI, price_low=LO) is True
 
 
+# ---- retained_upside (don't-chase metric) -----------------------------------
+def test_retained_upside_math():
+    # entry 0.51, price 0.68 -> (1-0.68)/(1-0.51) = 0.653  (the live afghj case: < 0.70)
+    assert round(gates.retained_upside(0.68, 0.51), 3) == 0.653
+    # near entry keeps most upside; a big move from a tiny price barely dents it
+    assert round(gates.retained_upside(0.55, 0.50), 3) == 0.900
+    assert gates.retained_upside(0.03, 0.005) > 0.97
+
+
+def test_retained_upside_stale_vs_live_price_flips_the_gate():
+    # The bug: a ~2c-stale feed price reads "ok" while the real fill is over the line.
+    entry, floor = 0.51, 0.70
+    assert gates.retained_upside(0.65, entry) >= floor   # stale Data API price -> passes
+    assert gates.retained_upside(0.68, entry) < floor    # real live fill -> blocked
+
+
+def test_retained_upside_degenerate_entry_never_blocks():
+    # entry >= 1.0 (or <0) -> 1.0 so the gate can't divide-by-zero / block on bad data
+    assert gates.retained_upside(0.5, 1.0) == 1.0
+    assert gates.retained_upside(0.5, 1.5) == 1.0
+
+
 # ---- estimate_avg_fill ------------------------------------------------------
 def test_midpoint_basic():
     # best ask 0.81, best bid 0.44 -> mid 0.625 (the live-book reference)

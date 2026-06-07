@@ -145,6 +145,21 @@ def _handle_buy(client: PolyClient, s, d) -> None:
         )
         return
 
+    # Don't-chase gate, re-checked against the LIVE average-fill price (what we ACTUALLY
+    # pay, depth-aware) — not the laggy Data API price the strategy pre-filter used. In a
+    # fast market the feed lags the book, so a run-up can pass the pre-filter and only show
+    # up here at the true fill price. retained = (1 - fill) / (1 - target_entry).
+    if s.min_retained_upside > 0:
+        retained = gates.retained_upside(est.avg_price, d.entry_price)
+        if retained < s.min_retained_upside:
+            log.info(
+                "SKIP  BUY %s [%s] — live fill %.4f ran up past entry %.3f "
+                "(keep %.0f%% < min %.0f%%)",
+                _short(d.title), d.outcome, est.avg_price, d.entry_price,
+                retained * 100, s.min_retained_upside * 100,
+            )
+            return
+
     log.info("BUY   %s [%s] — $%.2f (est avg %.4f, live mid %.4f) — %s",
              _short(d.title), d.outcome, d.usd, est.avg_price, ref, d.reason)
     client.place_market_order(token_id=d.token_id, side=BUY, amount=d.usd,

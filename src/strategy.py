@@ -37,7 +37,9 @@ class Decision:
     outcome: str
     usd: float = 0.0        # for BUY: USD to spend (also informational for SELL)
     shares: float = 0.0     # for SELL: shares to sell
-    cur_price: float = 0.0  # reference market price
+    cur_price: float = 0.0  # reference market price (Data API)
+    entry_price: float = 0.0  # for BUY: the target's avg entry — run.py re-checks the
+                              # don't-chase gate against the LIVE fill price using this
     reason: str = ""
 
 
@@ -133,11 +135,12 @@ def compute_plan(inp: PlanInputs) -> list[Decision]:
             continue
 
         if gap_shares > 0:
-            # Improvement #2 — retained-upside gate (only when opening/adding).
-            # retained = (1-cur)/(1-entry) = how much of the target's win-prize is left
-            # for us. Below the floor -> the move already happened, so don't chase.
-            if inp.min_retained_upside > 0 and 0.0 <= tp.avg_price < 1.0:
-                retained = (1.0 - tp.cur_price) / (1.0 - tp.avg_price)
+            # Improvement #2 — retained-upside gate (only when opening/adding). This is a
+            # cheap PRE-filter on the Data API price; run.py re-checks it against the LIVE
+            # average-fill price (the truth, depth-aware) so a stale price can't slip a
+            # run-up through. Below the floor -> the move already happened, don't chase.
+            if inp.min_retained_upside > 0:
+                retained = gates.retained_upside(tp.cur_price, tp.avg_price)
                 if retained < inp.min_retained_upside:
                     decisions.append(Decision(
                         kind=RUNUP, token_id=tp.asset, title=tp.title, outcome=tp.outcome,
@@ -151,7 +154,7 @@ def compute_plan(inp: PlanInputs) -> list[Decision]:
             usd = min(gap_usd, inp.max_per_trade_usd)
             decisions.append(Decision(
                 kind=BUY, token_id=tp.asset, title=tp.title, outcome=tp.outcome,
-                usd=usd, cur_price=tp.cur_price,
+                usd=usd, cur_price=tp.cur_price, entry_price=tp.avg_price,
                 reason=(f"buy +{gap_shares:,.2f} sh to reach {desired_shares:,.2f} "
                         f"(have {my_shares:,.2f}; +${gap_usd:,.2f})"),
             ))
