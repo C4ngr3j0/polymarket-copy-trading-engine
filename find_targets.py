@@ -112,14 +112,25 @@ _H = {"User-Agent": "Mozilla/5.0"}
 
 
 def fetch_leaderboard(window: str, limit: int, timeout: int = 20) -> list[dict]:
-    try:
-        r = requests.get("https://lb-api.polymarket.com/profit",
-                         params={"window": window, "limit": limit}, headers=_H, timeout=timeout)
-        if r.status_code == 200 and isinstance(r.json(), list):
-            return r.json()
-    except Exception:  # noqa: BLE001
-        pass
-    return []
+    """Top `limit` of the profit board. The API caps each call at 50, so we page by offset."""
+    out: list[dict] = []
+    offset = 0
+    page = 50
+    while len(out) < limit:
+        try:
+            r = requests.get("https://lb-api.polymarket.com/profit",
+                             params={"window": window, "limit": page, "offset": offset},
+                             headers=_H, timeout=timeout)
+            if r.status_code != 200 or not isinstance(r.json(), list) or not r.json():
+                break
+            batch = r.json()
+        except Exception:  # noqa: BLE001
+            break
+        out.extend(batch)
+        if len(batch) < page:
+            break
+        offset += page
+    return out[:limit]
 
 
 def fetch_user_pnl(wallet: str, interval: str = "max", fidelity: str = "1d",
