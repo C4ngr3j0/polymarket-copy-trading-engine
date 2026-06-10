@@ -20,103 +20,12 @@ trade smaller = safe). You read the report and set the .env number yourself.
 from __future__ import annotations
 
 import math
-import re
 import sys
-from datetime import datetime, timezone
-
-import requests
 
 import config
 from src.data_api import fetch_positions
 from src import gates
-
-
-# --------------------------------------------------------------------------- #
-# Pure core: replay the trade history to reconstruct deployed capital over time
-# --------------------------------------------------------------------------- #
-def replay_deployment(activity: list[dict]) -> dict:
-    """Replay BUY/SELL/REDEEM events to track cost-basis deployed in open bets.
-
-    deployed(t) = sum over open positions of what they PAID for what they still hold.
-      BUY    -> deployed goes up by the USDC spent.
-      SELL   -> deployed goes down by the COST of the shares sold (proceeds = realized).
-      REDEEM -> position resolved: remove its remaining cost (payout becomes cash).
-    The running maximum of deployed is the PEAK DEPLOYMENT. Cost-basis (not market value)
-    is used so price moves never affect it. Non-TRADE/REDEEM events (split/merge/reward)
-    are skipped and counted — they're rare for directional bettors.
-    """
-    from collections import defaultdict
-    holdings: dict[str, dict] = {}            # asset -> {"shares": float, "cost": float}
-    cond_assets: dict[str, set] = defaultdict(set)   # conditionId -> {asset, ...}
-    deployed = 0.0
-    peak = 0.0
-    peak_ts = None
-    per_asset_peak: dict[str, float] = {}
-    biggest_buy = 0.0
-    biggest_payout = 0.0
-    skipped = 0
-
-    events = sorted(activity, key=lambda e: float(e.get("timestamp") or 0))
-    for e in events:
-        typ = str(e.get("type", "")).upper()
-        side = str(e.get("side", "")).upper()
-        usd = float(e.get("usdcSize") or 0.0)
-        shares = float(e.get("size") or 0.0)
-        asset = str(e.get("asset", ""))
-        cond = str(e.get("conditionId", ""))
-
-        if typ == "TRADE" and side == "BUY":
-            h = holdings.setdefault(asset, {"shares": 0.0, "cost": 0.0})
-            h["shares"] += shares
-            h["cost"] += usd
-            deployed += usd
-            if cond:
-                cond_assets[cond].add(asset)
-            biggest_buy = max(biggest_buy, usd)
-            per_asset_peak[asset] = max(per_asset_peak.get(asset, 0.0), h["cost"])
-        elif typ == "TRADE" and side == "SELL":
-            h = holdings.get(asset)
-            if h and h["shares"] > 0:
-                avg_cost = h["cost"] / h["shares"]
-                sold = min(shares, h["shares"])      # clamp: never sell more than held
-                cost_out = avg_cost * sold
-                h["shares"] -= sold
-                h["cost"] -= cost_out
-                deployed -= cost_out
-                if h["cost"] < 0:
-                    h["cost"] = 0.0
-            # else: no record of this holding (truncated history) -> ignore
-        elif typ == "REDEEM":
-            # A resolved market. REDEEM carries an empty `asset` and names the market by
-            # `conditionId`, so free the cost of EVERY token we hold in that market.
-            tokens = cond_assets.get(cond) if cond else ({asset} if asset else set())
-            for tok in (tokens or set()):
-                h = holdings.get(tok)
-                if h:
-                    deployed -= h["cost"]
-                    h["cost"] = 0.0
-                    h["shares"] = 0.0
-            biggest_payout = max(biggest_payout, usd)
-        else:
-            skipped += 1
-            continue
-
-        if deployed < 0:
-            deployed = 0.0
-        if deployed > peak:
-            peak = deployed
-            peak_ts = e.get("timestamp")
-
-    return {
-        "peak": peak,
-        "peak_ts": peak_ts,
-        "biggest_buy": biggest_buy,
-        "biggest_payout": biggest_payout,
-        "biggest_single_position": max(per_asset_peak.values(), default=0.0),
-        "final_deployed": deployed,
-        "skipped": skipped,
-        "n_events": len(events),
-    }
+from src.wallet_history import resolve_wallet, fetch_activity, replay_deployment, fmt_ts
 
 
 def round_up_sig(x: float, sig: int = 2) -> float:
@@ -126,71 +35,6 @@ def round_up_sig(x: float, sig: int = 2) -> float:
     power = math.ceil(math.log10(x)) - sig
     factor = 10 ** power
     return math.ceil(x / factor) * factor
-
-
-# --------------------------------------------------------------------------- #
-# IO helpers
-# --------------------------------------------------------------------------- #
-def resolve_wallet(arg: str) -> str:
-    """Accept a 0x wallet directly, or resolve a @username via the public profile page."""
-    arg = arg.strip()
-    if arg.startswith("0x"):
-        return arg
-    handle = arg.lstrip("@")
-    try:
-        r = requests.get(f"https://polymarket.com/@{handle}",
-                         headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
-        m = re.search(r'proxyWallet"?\s*[:=]\s*"?(0x[a-fA-F0-9]{40})', r.text)
-        if m:
-            return m.group(1)
-    except Exception:  # noqa: BLE001
-        pass
-    print(f"Could not resolve '{arg}' to a wallet — pass the 0x address directly.")
-    raise SystemExit(1)
-
-
-def fetch_activity(data_api: str, wallet: str, *, page: int = 500,
-                   max_records: int = 20000, timeout: int = 30) -> tuple[list[dict], bool]:
-    """Page through /activity (BUY/SELL/REDEEM/...) most-recent-first.
-
-    The API caps how deep you can page (a 400 at high offset), so for a heavy trader we
-    can't always get the full lifetime history. We fetch newest-first and stop gracefully
-    at the cap — capturing the target's RECENT scale, which is what we want anyway (their
-    accounts are typically only ~2 months old). Returns (records, truncated?).
-    """
-    url = f"{data_api.rstrip('/')}/activity"
-    out: list[dict] = []
-    offset = 0
-    truncated = False
-    while True:
-        params = {"user": wallet, "limit": page, "offset": offset,
-                  "sortBy": "TIMESTAMP", "sortDirection": "DESC"}
-        try:
-            r = requests.get(url, params=params, timeout=timeout)
-            r.raise_for_status()
-            batch = r.json()
-        except Exception:  # noqa: BLE001 - API refused a deeper page (offset cap)
-            truncated = True
-            break
-        if not isinstance(batch, list) or not batch:
-            break
-        out.extend(batch)
-        if len(batch) < page:
-            break
-        if len(out) >= max_records:
-            truncated = True
-            break
-        offset += page
-    return out, truncated
-
-
-def fmt_ts(ts) -> str:
-    if not ts:
-        return "?"
-    t = float(ts)
-    if t > 1e12:          # milliseconds -> seconds
-        t /= 1000.0
-    return datetime.fromtimestamp(t, tz=timezone.utc).strftime("%Y-%m-%d")
 
 
 # --------------------------------------------------------------------------- #
