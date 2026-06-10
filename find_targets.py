@@ -38,6 +38,7 @@ MIN_ALLTIME_PNL = 0.0        # cheap-pass cut: drop net losers over their whole 
 HOLD_MIN_SEC = 30 * 60       # < 30 min median hold = in-game churner -> Reject
 TRADES_MAX_PER_DAY = 1000.0  # backup churn cap (lenient; hold-time is the main filter)
 LIVE_POS_MAX = 150           # > this many live positions = un-sliceable whale -> Reject
+MIN_PEAK = 50_000            # peak deployment below this = sub-scale (not a serious pro) -> Reject
 UNTESTED_DAYS = 21           # younger than this = "Watch" (thin track record), ANY size
 INACTIVE_DAYS = 30           # last trade older than this = "Reject" (abandoned / new account)
 
@@ -92,7 +93,7 @@ def pnl_window_change(series: list[dict]) -> float:
     return float(series[-1].get("p", 0.0)) - float(series[0].get("p", 0.0))
 
 
-def verdict(hold_sec, trades_pd: float, live_pos: int, age_days: int, days_since_last):
+def verdict(hold_sec, trades_pd: float, live_pos: int, age_days: int, days_since_last, peak: float):
     """Return (Copy Candidate | Watch | Reject, reason)."""
     if days_since_last is not None and days_since_last > INACTIVE_DAYS:
         return ("Reject", f"inactive {days_since_last:.0f}d ago (abandoned / likely switched accounts)")
@@ -102,6 +103,8 @@ def verdict(hold_sec, trades_pd: float, live_pos: int, age_days: int, days_since
         return ("Reject", f"churner ({trades_pd:.0f} trades/day)")
     if live_pos > LIVE_POS_MAX:
         return ("Reject", f"un-sliceable whale ({live_pos} live positions)")
+    if peak < MIN_PEAK:
+        return ("Reject", f"sub-scale (peak ${peak / 1000:,.0f}k < ${MIN_PEAK / 1000:.0f}k)")
     if age_days < UNTESTED_DAYS:
         return ("Watch", f"young/untested ({age_days}d old - thin track record)")
     return ("Copy Candidate", "")
@@ -241,7 +244,7 @@ def main() -> None:
             last_ts /= 1000.0
         days_since = (now - last_ts) / 86400.0 if last_ts else None
         roi = info["alltime"] / peak if peak > 0 else 0.0
-        v, reason = verdict(hold, tpd, live, info["age"], days_since)
+        v, reason = verdict(hold, tpd, live, info["age"], days_since, peak)
         results.append({"wallet": w, "name": info["name"], "alltime": info["alltime"],
                         "month": info["month"], "age": info["age"], "peak": peak, "hold": hold,
                         "tpd": tpd, "live": live, "roi": roi, "verdict": v, "reason": reason})

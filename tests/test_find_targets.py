@@ -52,27 +52,34 @@ def test_pnl_window_change():
     assert ft.pnl_window_change([{"t": 1, "p": 100}, {"t": 2, "p": 450}]) == 350
 
 
-# ---- verdict (args: hold_sec, trades/day, live_pos, age_days, days_since_last) ----
+# ---- verdict (args: hold_sec, trades/day, live_pos, age_days, days_since_last, peak) ----
+_BIG = 500_000   # a peak above MIN_PEAK so the size check passes
+
+
 def test_verdict_rejects_short_hold_churner():
-    assert ft.verdict(60, 5, 3, 100, 1)[0] == "Reject"            # 1-min holds
+    assert ft.verdict(60, 5, 3, 100, 1, _BIG)[0] == "Reject"            # 1-min holds
 
 
 def test_verdict_rejects_high_frequency_churner():
-    assert ft.verdict(7200, 5000, 3, 100, 1)[0] == "Reject"       # 5000 trades/day
+    assert ft.verdict(7200, 5000, 3, 100, 1, _BIG)[0] == "Reject"       # 5000 trades/day
 
 
 def test_verdict_rejects_unsliceable_whale():
-    assert ft.verdict(7200, 5, 500, 100, 1)[0] == "Reject"        # 500 live positions
+    assert ft.verdict(7200, 5, 500, 100, 1, _BIG)[0] == "Reject"        # 500 live positions
 
 
 def test_verdict_rejects_inactive_account():
-    assert ft.verdict(7200, 5, 3, 100, 45)[0] == "Reject"         # last trade 45 days ago
+    assert ft.verdict(7200, 5, 3, 100, 45, _BIG)[0] == "Reject"         # last trade 45d ago
 
 
-def test_verdict_watch_young_regardless_of_size():
-    assert ft.verdict(7200, 5, 3, 10, 1)[0] == "Watch"            # 10 days old = untested
+def test_verdict_rejects_subscale():
+    assert ft.verdict(7200, 5, 3, 100, 1, 10_000)[0] == "Reject"        # peak $10k < $50k floor
+
+
+def test_verdict_watch_young_with_serious_size():
+    assert ft.verdict(7200, 5, 3, 10, 1, _BIG)[0] == "Watch"            # serious size, 10d old
 
 
 def test_verdict_copy_candidate_and_unknown_hold_ok():
-    assert ft.verdict(7200, 5, 3, 100, 1)[0] == "Copy Candidate"
-    assert ft.verdict(None, 5, 3, 100, 1)[0] == "Copy Candidate"  # unknown hold != reject
+    assert ft.verdict(7200, 5, 3, 100, 1, _BIG)[0] == "Copy Candidate"
+    assert ft.verdict(None, 5, 3, 100, 1, _BIG)[0] == "Copy Candidate"  # unknown hold != reject
