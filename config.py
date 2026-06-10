@@ -47,6 +47,23 @@ TARGET_WALLET = "0x0000000000000000000000000000000000000003"
 TARGET_EQUITY_USD = 0.0
 
 # ---------------------------------------------------------------------------
+# MULTI-TARGET mode (copy several wallets from ONE account) — configured in .env
+# ---------------------------------------------------------------------------
+# Add numbered lines in .env to copy more than one target at once:
+#   TARGET_1=<wallet>,<peak>,<budget>,<label>
+#   TARGET_2=<wallet>,<peak>,<budget>,<label>
+# where <peak> is the "Peak deployment" from estimate_equity.py, <budget> is the max $
+# you dedicate to copying that guy when he's fully deployed, and <label> names him in logs.
+# If ANY TARGET_n line exists, the bot copies all of them and IGNORES the single-target
+# TARGET_WALLET / TARGET_EQUITY_USD above. Each guy's scale: K = budget / (peak x EQUITY_MARGIN).
+#
+# EQUITY_MARGIN: the bot multiplies every target's peak by this (one "conservatism" dial;
+# higher = trade smaller = safer). GLOBAL_CAP_USD: a SOFT reference shown in the log
+# ("deploying $X / $cap") — your REAL cap is simply what you deposit into the account.
+EQUITY_MARGIN = 1.25
+GLOBAL_CAP_USD = 0.0
+
+# ---------------------------------------------------------------------------
 # Loop timing
 # ---------------------------------------------------------------------------
 POLL_INTERVAL_SEC = 60          # how often to re-sync to the target (seconds)

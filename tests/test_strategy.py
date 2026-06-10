@@ -312,3 +312,63 @@ def test_retention_disabled_when_zero():
     target = [pos("A", 100, cur=0.50, avg=0.02)]
     plan = strategy.compute_plan(base_inputs(target, [], 40.0, min_retained_upside=0.0))
     assert kinds_for(plan, "A")[0].kind == strategy.BUY
+
+
+# ---- multi-target: build_combined_book + compute_plan on the combined book ----
+def test_combined_book_sums_and_blends_shared_token():
+    # t1 K=0.1 holds 100 sh of A @ entry 0.50; t2 K=0.2 holds 50 sh of A @ entry 0.60
+    p1 = pos("A", 55, size=100, cur=0.55, avg=0.50)
+    p2 = pos("A", 27.5, size=50, cur=0.55, avg=0.60)
+    book, _ = strategy.build_combined_book(
+        [(0.1, "t1", [p1]), (0.2, "t2", [p2])], price_high=HI, price_low=LO)
+    a = [b for b in book if b.asset == "A"][0]
+    assert round(a.size, 4) == 20.0            # 0.1*100 + 0.2*50 = 20 desired shares
+    assert round(a.avg_price, 4) == 0.55       # blended entry (0.50*10 + 0.60*10)/20
+
+
+def test_combined_book_disjoint_and_per_target_copying():
+    book, per = strategy.build_combined_book(
+        [(0.1, "t1", [pos("A", 50, size=100, cur=0.5)]),
+         (0.1, "t2", [pos("B", 30, size=60, cur=0.5)])], price_high=HI, price_low=LO)
+    assert {b.asset for b in book} == {"A", "B"}
+    assert round(per["t1"]["copying"], 2) == 5.0    # 0.1*100*0.5
+    assert round(per["t1"]["book"], 2) == 50.0      # his live book value
+
+
+def test_combined_book_feeds_compute_plan_as_buys():
+    book, _ = strategy.build_combined_book(
+        [(0.1, "t1", [pos("A", 50, size=100, cur=0.5)])], price_high=HI, price_low=LO)
+    plan = strategy.compute_plan(strategy.PlanInputs(
+        target_positions=book, my_positions=[], my_capital=1.0, target_equity=1.0,
+        min_order_usd=1.0, max_per_trade_usd=50.0, price_high=HI, price_low=LO))
+    d = kinds_for(plan, "A")[0]
+    assert d.kind == strategy.BUY
+    assert round(d.usd, 2) == 5.0                    # 0.1*100 = 10 sh -> $5
+
+
+def test_combined_book_target_exit_trims_to_others_level():
+    # only t1 holds A now (t2 dropped it). Combined desired = 0.1*100 = 10 sh; I hold 20 -> SELL.
+    book, _ = strategy.build_combined_book(
+        [(0.1, "t1", [pos("A", 50, size=100, cur=0.5)]), (0.1, "t2", [])],
+        price_high=HI, price_low=LO)
+    plan = strategy.compute_plan(strategy.PlanInputs(
+        target_positions=book, my_positions=[pos("A", 10, size=20, cur=0.5)],
+        my_capital=1.0, target_equity=1.0,
+        min_order_usd=1.0, max_per_trade_usd=50.0, price_high=HI, price_low=LO))
+    assert kinds_for(plan, "A")[0].kind == strategy.SELL
+
+
+def test_settings_parses_multi_targets(monkeypatch):
+    from src import settings as settings_mod
+    monkeypatch.setattr(settings_mod, "load_dotenv", lambda *a, **k: None)  # hermetic
+    monkeypatch.setenv("PK_PRIVATE_KEY", "0xabc")
+    monkeypatch.setenv("PK_FUNDER", "0xfunder0000000000000000000000000000000000")
+    monkeypatch.setenv("TARGET_1", "0xaaa1111111111111111111111111111111111111,7400000,3000,Inaccuratestake")
+    monkeypatch.setenv("TARGET_2", "0xbbb2222222222222222222222222222222222222,500000,1000,afghj")
+    monkeypatch.setenv("EQUITY_MARGIN", "1.25")
+    s = settings_mod.load_settings()
+    assert s.multi is True
+    assert [t.label for t in s.targets] == ["Inaccuratestake", "afghj"]
+    t0 = s.targets[0]
+    assert t0.equity == 7400000 * 1.25
+    assert round(t0.k, 10) == round(3000 / (7400000 * 1.25), 10)

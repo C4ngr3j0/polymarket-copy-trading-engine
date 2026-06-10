@@ -227,8 +227,8 @@ def main() -> None:
     r = replay_deployment(activity)
 
     base = max(r["peak"], current_book_cost)
-    suggested_raw = base * margin
-    suggested = round_up_sig(suggested_raw, sig=2)
+    base_rounded = round_up_sig(base, sig=2)
+    effective = base_rounded * margin
 
     print(f"History: {r['n_events']} events, {span}  "
           f"({r['skipped']} non-trade events skipped){cap_note}\n")
@@ -242,12 +242,13 @@ def main() -> None:
     print(f"  Biggest single payout (one redeem):          ${r['biggest_payout']:>14,.0f}")
     print(f"  Idle cash:                                   not publicly readable\n")
 
-    print(f"Suggested TARGET_EQUITY_USD = max(peak, current) x {margin:g}")
-    print(f"  = max(${r['peak']:,.0f}, ${current_book_cost:,.0f}) x {margin:g}"
-          f" = ${suggested_raw:,.0f}")
-    print(f"  -> rounded up:  TARGET_EQUITY_USD={int(suggested)}\n")
-    print("Bias is HIGH on purpose (overestimating = the bot trades smaller = safe).")
-    print("Set this in the bot's .env, then sanity-check against the anchors above.")
+    print(f"BASE = max(peak, current) = ${base:,.0f}   (round up -> {int(base_rounded):,})\n")
+    print("MULTI-target .env (paste the BASE; the bot multiplies by EQUITY_MARGIN on the server):")
+    print(f"  TARGET_n=<wallet>,{int(base_rounded)},<budget>,<label>      (EQUITY_MARGIN e.g. {margin:g})")
+    print(f"  effective equity = {int(base_rounded):,} x {margin:g} = ${effective:,.0f}\n")
+    print("SINGLE-target .env (paste the already-multiplied number):")
+    print(f"  TARGET_EQUITY_USD={int(round_up_sig(effective, sig=2))}\n")
+    print("Bias is HIGH on purpose (bigger equity = the bot trades smaller = safe).")
 
 
 if __name__ == "__main__":

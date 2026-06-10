@@ -32,11 +32,16 @@ log = get_logger()
 
 
 def run_cycle(client: PolyClient, s) -> None:
-    # 1. target positions
+    """Sync my holdings to the target(s). Dispatches to single- or multi-target planning."""
+    plan = _multi_plan(client, s) if s.multi else _single_plan(client, s)
+    if plan is None:
+        return   # a target read failed this cycle — skip safely, retry next minute
+    _execute_plan(client, s, plan)
+
+
+def _single_plan(client: PolyClient, s):
+    """Original single-target path: size by realized-capital / one target's equity."""
     target = fetch_positions(s.data_api, s.target_wallet)
-    # 2. my positions + cash -> my_capital (realized-equity; capped by circuit breaker).
-    #    Cost-basis for live bets (price-stable -> no churn) + value for resolved bets
-    #    (realized P&L). See strategy.realized_capital.
     mine = fetch_positions(s.data_api, s.funder)
     cash = client.get_cash_balance()
     raw_capital = strategy.realized_capital(
@@ -44,17 +49,12 @@ def run_cycle(client: PolyClient, s) -> None:
     )
     my_capital = min(raw_capital, s.max_bankroll_usd)
 
-    # Target's live (tradeable) value — context for the log only; sizing uses the
-    # estimated equity, not this. K = my_capital / target_equity = my fraction-per-his.
-    # Pre-format with f-strings: %-style logging does not support the ',' thousands flag.
     live_value = sum(
         p.current_value for p in target
         if gates.is_tradeable(p.cur_price, p.redeemable, p.end_date,
-                              price_high=s.resolved_price_high,
-                              price_low=s.resolved_price_low)
+                              price_high=s.resolved_price_high, price_low=s.resolved_price_low)
     )
     k = my_capital / s.target_equity_usd if s.target_equity_usd > 0 else 0.0
-
     capped = " (CAPPED by MAX_BANKROLL_USD)" if raw_capital > s.max_bankroll_usd else ""
     log.info(
         "Cycle: target=%d positions | me=%d positions | target live $%s | "
@@ -62,23 +62,60 @@ def run_cycle(client: PolyClient, s) -> None:
         len(target), len(mine), f"{live_value:,.2f}",
         cash, my_capital, capped, f"{s.target_equity_usd:,.0f}", k,
     )
-
-    # 3-5. compute the plan
-    plan = strategy.compute_plan(strategy.PlanInputs(
-        target_positions=target,
-        my_positions=mine,
-        my_capital=my_capital,
-        target_equity=s.target_equity_usd,
-        min_order_usd=s.min_order_usd,
-        max_per_trade_usd=s.max_per_trade_usd,
-        price_high=s.resolved_price_high,
-        price_low=s.resolved_price_low,
+    return strategy.compute_plan(strategy.PlanInputs(
+        target_positions=target, my_positions=mine,
+        my_capital=my_capital, target_equity=s.target_equity_usd,
+        min_order_usd=s.min_order_usd, max_per_trade_usd=s.max_per_trade_usd,
+        price_high=s.resolved_price_high, price_low=s.resolved_price_low,
         min_retained_upside=s.min_retained_upside,
     ))
 
+
+def _multi_plan(client: PolyClient, s):
+    """Multi-target path: each guy sized by his own budget, summed into one combined book.
+
+    SAFETY: if ANY target's positions fail to load, we return None to skip the whole cycle
+    rather than risk treating a wallet as 'holds nothing' and dumping its mirrored positions.
+    """
+    target_books = []
+    for tgt in s.targets:
+        try:
+            pos = fetch_positions(s.data_api, tgt.wallet)
+        except Exception:  # noqa: BLE001
+            log.warning("Target %s (..%s) read failed — skipping this cycle (no trades), "
+                        "retry next minute.", tgt.label, tgt.wallet[-6:])
+            return None
+        target_books.append((tgt.k, tgt.label, pos))
+
+    mine = fetch_positions(s.data_api, s.funder)
+    book, per_target = strategy.build_combined_book(
+        target_books, price_high=s.resolved_price_high, price_low=s.resolved_price_low,
+    )
+
+    total = sum(v["copying"] for v in per_target.values())
+    over = "  (OVER soft cap!)" if (s.global_cap_usd > 0 and total > s.global_cap_usd) else ""
+    log.info("Cycle [multi]: %d targets | me=%d positions | deploying $%.2f / cap $%s%s",
+             len(s.targets), len(mine), total, f"{s.global_cap_usd:,.0f}", over)
+    for tgt in s.targets:
+        v = per_target.get(tgt.label, {"copying": 0.0, "book": 0.0})
+        pct = (v["book"] / tgt.equity * 100.0) if tgt.equity > 0 else 0.0
+        log.info("  %-20s copying $%8.2f | his live book $%s (%.0f%% of equity) | budget $%s",
+                 tgt.label[:20], v["copying"], f"{v['book']:,.0f}", pct, f"{tgt.budget:,.0f}")
+
+    # The combined book is already scaled (size = Σ K×shares), so run compute_plan at scale 1
+    # (my_capital = target_equity = 1). All gates / gap / exit logic then apply unchanged.
+    return strategy.compute_plan(strategy.PlanInputs(
+        target_positions=book, my_positions=mine,
+        my_capital=1.0, target_equity=1.0,
+        min_order_usd=s.min_order_usd, max_per_trade_usd=s.max_per_trade_usd,
+        price_high=s.resolved_price_high, price_low=s.resolved_price_low,
+        min_retained_upside=s.min_retained_upside,
+    ))
+
+
+def _execute_plan(client: PolyClient, s, plan) -> None:
     # Actions (BUY/SELL) are logged in full by their handlers. The "quiet" categories
-    # (resolved-skips, below-min NOOPs, holds) are only summarised — for a large target
-    # these can be hundreds of lines per cycle and would flood the logs.
+    # (resolved-skips, below-min NOOPs, holds) are only summarised to avoid flooding logs.
     skipped = noop = held = runup = 0
     for d in plan:
         if d.kind == strategy.BUY:
@@ -86,7 +123,6 @@ def run_cycle(client: PolyClient, s) -> None:
         elif d.kind == strategy.SELL:
             _handle_sell(client, d)
         elif s.verbose:
-            # VERBOSE=true: log every quiet decision in full (which market + why).
             log.info("%-5s %s [%s] — %s", d.kind, _short(d.title), d.outcome, d.reason)
         elif d.kind == strategy.SKIP:
             skipped += 1
@@ -201,8 +237,12 @@ def main() -> None:
         s = dataclasses.replace(s, **overrides)
 
     mode = "DRY-RUN (no real orders)" if s.dry_run else "LIVE TRADING (real money)"
-    log.info("Starting copy-trader [%s] — %s | target %s | %s",
-             s.bot_label, mode, s.target_wallet,
+    if s.multi:
+        who = "multi: " + ", ".join(f"{t.label}(${t.budget:,.0f})" for t in s.targets)
+    else:
+        who = f"target {s.target_wallet}"
+    log.info("Starting copy-trader [%s] — %s | %s | %s",
+             s.bot_label, mode, who,
              "single cycle (--once)" if once else f"poll {s.poll_interval_sec}s")
 
     # --- one-shot mode (cron): one cycle, any failure -> non-zero exit for the wrapper ---

@@ -26,6 +26,17 @@ class ConfigError(Exception):
 
 
 @dataclass(frozen=True)
+class Target:
+    """One copied wallet in MULTI-target mode (from a TARGET_n line in .env)."""
+    wallet: str
+    peak: float        # peak deployment (from estimate_equity.py) — what you paste
+    budget: float      # max $ you dedicate to copying this guy when he's fully deployed
+    label: str         # human name for logs
+    equity: float      # peak * EQUITY_MARGIN (the sizing denominator)
+    k: float           # budget / equity = your fraction-per-his-share for this target
+
+
+@dataclass(frozen=True)
 class Settings:
     # secrets
     private_key: str
@@ -36,6 +47,12 @@ class Settings:
     # YOUR estimate of the target's total net worth (cash + positions), USD.
     # Sizing denominator: K = my_capital / target_equity_usd.
     target_equity_usd: float
+    # MULTI-target mode: list of Target (from TARGET_1, TARGET_2, ... in .env). When
+    # non-empty, the bot copies all of them (single-target TARGET_WALLET is ignored).
+    targets: tuple
+    multi: bool
+    equity_margin: float    # bot multiplies each target's peak by this (one conservatism dial)
+    global_cap_usd: float   # soft reference for the log; real cap = what you deposit
     # timing
     poll_interval_sec: int
     # safety
@@ -102,28 +119,63 @@ def load_settings() -> Settings:
     max_per_trade_usd = _env_float("MAX_PER_TRADE_USD", float(config.MAX_PER_TRADE_USD))
     target_equity_usd = _env_float("TARGET_EQUITY_USD",
                                    float(getattr(config, "TARGET_EQUITY_USD", 0.0)))
+    equity_margin = _env_float("EQUITY_MARGIN", float(getattr(config, "EQUITY_MARGIN", 1.25)))
+    global_cap_usd = _env_float("GLOBAL_CAP_USD", float(getattr(config, "GLOBAL_CAP_USD", 0.0)))
 
     errors: list[str] = []
     if not private_key:
         errors.append("PK_PRIVATE_KEY is empty. Set it in your .env file.")
     if not funder.startswith("0x"):
         errors.append("PK_FUNDER must be your 0x... proxy/deposit address (set in .env).")
-    if not target_wallet.startswith("0x"):
-        errors.append(
-            "TARGET_WALLET must be the target's 0x... proxy wallet address "
-            "(set it in .env or config.py; not the @username)."
-        )
-    if target_equity_usd <= 0:
-        errors.append(
-            "TARGET_EQUITY_USD must be > 0 — your estimate of the target's total net "
-            "worth (cash + positions), in USD. Positions size as K = my_capital / "
-            "TARGET_EQUITY_USD, so the bot cannot size without it. Estimate it as roughly "
-            "the target's biggest recent bet rounded up; set it in .env or config.py."
-        )
+
+    # --- MULTI-target: collect TARGET_1, TARGET_2, ... (scan a range so a commented-out
+    # middle line doesn't truncate the list). Each = "wallet,peak,budget[,label]". ---
+    targets: list[Target] = []
+    seen: set[str] = set()
+    for n in range(1, 65):
+        raw = os.getenv(f"TARGET_{n}")
+        if raw is None or not raw.strip():
+            continue
+        parts = [x.strip() for x in raw.split(",")]
+        if len(parts) < 3 or not parts[0].startswith("0x"):
+            errors.append(f"TARGET_{n} must be 'wallet,peak,budget[,label]' with a 0x wallet "
+                          f"— got {raw!r}")
+            continue
+        try:
+            peak, budget = float(parts[1]), float(parts[2])
+        except ValueError:
+            errors.append(f"TARGET_{n}: peak and budget must be plain numbers (no $ or commas) "
+                          f"— got {raw!r}")
+            continue
+        if peak <= 0 or budget <= 0:
+            errors.append(f"TARGET_{n}: peak and budget must both be > 0.")
+            continue
+        if parts[0].lower() in seen:
+            continue  # de-dupe a repeated wallet
+        seen.add(parts[0].lower())
+        label = parts[3] if len(parts) > 3 and parts[3] else f"target-{parts[0][-6:]}"
+        equity = peak * equity_margin
+        targets.append(Target(wallet=parts[0], peak=peak, budget=budget, label=label,
+                              equity=equity, k=(budget / equity if equity > 0 else 0.0)))
+    multi = len(targets) > 0
+
+    # --- single-target validation ONLY when not in multi mode ---
+    if not multi:
+        if not target_wallet.startswith("0x"):
+            errors.append(
+                "TARGET_WALLET must be the target's 0x... proxy wallet address (set it in .env "
+                "or config.py; not the @username) — OR set TARGET_1.. lines for multi-target."
+            )
+        if target_equity_usd <= 0:
+            errors.append(
+                "TARGET_EQUITY_USD must be > 0 — your estimate of the target's net worth. "
+                "Positions size as K = my_capital / TARGET_EQUITY_USD. Run estimate_equity.py."
+            )
     if errors:
         raise ConfigError("Configuration problems:\n  - " + "\n  - ".join(errors))
 
-    bot_label = _env_str("BOT_LABEL", f"copytrader-{target_wallet[-6:]}")
+    default_label = "copytrader" if multi else f"copytrader-{target_wallet[-6:] or 'bot'}"
+    bot_label = _env_str("BOT_LABEL", default_label)
 
     return Settings(
         private_key=private_key,
@@ -131,6 +183,10 @@ def load_settings() -> Settings:
         bot_label=bot_label,
         target_wallet=target_wallet,
         target_equity_usd=target_equity_usd,
+        targets=tuple(targets),
+        multi=multi,
+        equity_margin=equity_margin,
+        global_cap_usd=global_cap_usd,
         poll_interval_sec=int(config.POLL_INTERVAL_SEC),
         dry_run=dry_run,
         verbose=_env_bool("VERBOSE", False),

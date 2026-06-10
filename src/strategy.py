@@ -87,6 +87,62 @@ def realized_capital(
     return total
 
 
+def build_combined_book(
+    target_books: list[tuple[float, str, list[Position]]],
+    *, price_high: float, price_low: float,
+) -> tuple[list[Position], dict[str, dict]]:
+    """Sum N targets into ONE synthetic book (MULTI-target mode).
+
+    `target_books` = list of (K, label, positions). Output:
+      - a list of synthetic Positions where each token's `size` is the SUMMED desired shares
+        across all targets (`Σ K_target × his_shares`) and `avg_price` is the
+        contribution-weighted blended entry (used by the don't-chase gate),
+      - a per-target dict {label: {"copying": $ I'd hold for this guy, "book": his live book $}}.
+
+    Feed the book to compute_plan with scale = 1 (my_capital = target_equity = 1) — it's already
+    scaled — and all the existing gates / gap logic / exit logic work unchanged. Because the
+    desired is just additive, a target exiting a shared market trims you to the others' level with
+    no per-target attribution state.
+    """
+    agg: dict[str, dict] = {}
+    per_target: dict[str, dict] = {}
+    for k, label, positions in target_books:
+        copying = 0.0
+        his_book = 0.0
+        for p in positions:
+            desired = k * p.size
+            a = agg.get(p.asset)
+            if a is None:
+                a = agg[p.asset] = {
+                    "desired": 0.0, "entry_num": 0.0, "entry_den": 0.0,
+                    "cur_price": p.cur_price, "redeemable": p.redeemable,
+                    "end_date": p.end_date, "title": p.title, "outcome": p.outcome,
+                    "condition_id": p.condition_id,
+                }
+            a["desired"] += desired
+            a["entry_num"] += p.avg_price * desired   # blended entry, weighted by contribution
+            a["entry_den"] += desired
+            a["cur_price"] = p.cur_price               # same token across contributors
+            a["redeemable"] = p.redeemable
+            a["end_date"] = p.end_date
+            if gates.is_tradeable(p.cur_price, p.redeemable, p.end_date,
+                                  price_high=price_high, price_low=price_low):
+                copying += desired * p.cur_price
+                his_book += p.current_value
+        per_target[label] = {"copying": copying, "book": his_book}
+
+    book: list[Position] = []
+    for asset, a in agg.items():
+        entry = a["entry_num"] / a["entry_den"] if a["entry_den"] > 0 else a["cur_price"]
+        book.append(Position(
+            asset=asset, condition_id=a["condition_id"], size=a["desired"], avg_price=entry,
+            cur_price=a["cur_price"], current_value=a["desired"] * a["cur_price"],
+            outcome=a["outcome"], title=a["title"], end_date=a["end_date"],
+            redeemable=a["redeemable"], raw={},
+        ))
+    return book, per_target
+
+
 def compute_plan(inp: PlanInputs) -> list[Decision]:
     decisions: list[Decision] = []
 
