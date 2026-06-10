@@ -35,11 +35,11 @@ from src.wallet_history import fetch_activity, replay_deployment
 
 # --- verdict thresholds (tune after real output) ----------------------------
 MIN_ALLTIME_PNL = 0.0        # cheap-pass cut: drop net losers over their whole life
-HOLD_MIN_SEC = 30 * 60       # < 30 min median hold = in-game churner -> reject
+HOLD_MIN_SEC = 30 * 60       # < 30 min median hold = in-game churner -> Reject
 TRADES_MAX_PER_DAY = 1000.0  # backup churn cap (lenient; hold-time is the main filter)
-LIVE_POS_MAX = 150           # > this many live positions = un-sliceable whale -> reject
-YOUNG_DAYS = 21              # young + large = possible reset pro -> WATCH (less track record)
-LARGE_PEAK = 100_000
+LIVE_POS_MAX = 150           # > this many live positions = un-sliceable whale -> Reject
+UNTESTED_DAYS = 21           # younger than this = "Watch" (thin track record), ANY size
+INACTIVE_DAYS = 30           # last trade older than this = "Reject" (abandoned / new account)
 
 
 # --------------------------------------------------------------------------- #
@@ -92,17 +92,19 @@ def pnl_window_change(series: list[dict]) -> float:
     return float(series[-1].get("p", 0.0)) - float(series[0].get("p", 0.0))
 
 
-def verdict(hold_sec, trades_pd: float, live_pos: int, age_days: int, peak: float):
-    """Return (GOOD|WATCH|REJECT, reason)."""
+def verdict(hold_sec, trades_pd: float, live_pos: int, age_days: int, days_since_last):
+    """Return (Copy Candidate | Watch | Reject, reason)."""
+    if days_since_last is not None and days_since_last > INACTIVE_DAYS:
+        return ("Reject", f"inactive {days_since_last:.0f}d ago (abandoned / likely switched accounts)")
     if hold_sec is not None and hold_sec < HOLD_MIN_SEC:
-        return ("REJECT", f"in-game churner (holds {hold_sec / 60:.0f} min)")
+        return ("Reject", f"in-game churner (holds {hold_sec / 60:.0f} min)")
     if trades_pd > TRADES_MAX_PER_DAY:
-        return ("REJECT", f"churner ({trades_pd:.0f} trades/day)")
+        return ("Reject", f"churner ({trades_pd:.0f} trades/day)")
     if live_pos > LIVE_POS_MAX:
-        return ("REJECT", f"un-sliceable whale ({live_pos} live positions)")
-    if age_days < YOUNG_DAYS and peak > LARGE_PEAK:
-        return ("WATCH", f"young+large ({age_days}d, peak ${peak / 1000:,.0f}k) - possible reset pro")
-    return ("GOOD", "")
+        return ("Reject", f"un-sliceable whale ({live_pos} live positions)")
+    if age_days < UNTESTED_DAYS:
+        return ("Watch", f"young/untested ({age_days}d old - thin track record)")
+    return ("Copy Candidate", "")
 
 
 # --------------------------------------------------------------------------- #
@@ -221,6 +223,7 @@ def main() -> None:
           file=sys.stderr)
 
     # 3. DEEP PASS: copyability metrics --------------------------------------
+    now = time.time()
     results: list[dict] = []
     for i, (w, info) in enumerate(survivors, 1):
         activity, _ = fetch_activity(config.DATA_API, w)
@@ -232,8 +235,13 @@ def main() -> None:
                    if gates.is_tradeable(p.cur_price, p.redeemable, p.end_date,
                                          price_high=config.RESOLVED_PRICE_HIGH,
                                          price_low=config.RESOLVED_PRICE_LOW))
+        ts_all = [float(e.get("timestamp") or 0) for e in activity if e.get("timestamp")]
+        last_ts = max(ts_all) if ts_all else None
+        if last_ts and last_ts > 1e12:        # normalize ms -> s
+            last_ts /= 1000.0
+        days_since = (now - last_ts) / 86400.0 if last_ts else None
         roi = info["alltime"] / peak if peak > 0 else 0.0
-        v, reason = verdict(hold, tpd, live, info["age"], peak)
+        v, reason = verdict(hold, tpd, live, info["age"], days_since)
         results.append({"wallet": w, "name": info["name"], "alltime": info["alltime"],
                         "month": info["month"], "age": info["age"], "peak": peak, "hold": hold,
                         "tpd": tpd, "live": live, "roi": roi, "verdict": v, "reason": reason})
@@ -241,15 +249,17 @@ def main() -> None:
         time.sleep(a.rest)
 
     # 4. REPORT --------------------------------------------------------------
-    keep = [r for r in results if r["verdict"] != "REJECT"]
-    keep.sort(key=lambda r: r["roi"], reverse=True)
-    rejected = [r for r in results if r["verdict"] == "REJECT"]
+    keep = [r for r in results if r["verdict"] != "Reject"]
+    # Copy Candidates first, then Watch; within each, highest ROI first.
+    keep.sort(key=lambda r: (r["verdict"] != "Copy Candidate", -r["roi"]))
+    rejected = [r for r in results if r["verdict"] == "Reject"]
 
-    print(f"\n=== TOP {a.top} COPY-TARGET CANDIDATES (ranked by ROI) ===\n")
+    print(f"\n=== TOP {a.top} COPY TARGETS (Copy Candidates first, then Watch; by ROI) ===\n")
     print_table(keep[:a.top])
-    print(f"\n(ROI = all-time P&L / peak deployment. WATCH = young+large, less track record.)")
+    print(f"\n(ROI = all-time P&L / peak deployment = profit per $ risked. "
+          f"Watch = doing well but untested; Reject = churner/whale/inactive.)")
     print(f"Filtered out: {len(seed) - len(survivors)} net-unprofitable, "
-          f"{len(rejected)} churners/whales. Vet the shortlist yourself before copying.")
+          f"{len(rejected)} churners/whales/inactive. Vet the shortlist yourself before copying.")
 
 
 if __name__ == "__main__":
