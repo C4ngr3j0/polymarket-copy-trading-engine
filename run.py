@@ -247,13 +247,16 @@ def main() -> None:
 
     # --- one-shot mode (cron): one cycle, any failure -> non-zero exit for the wrapper ---
     if once:
+        t0 = time.perf_counter()
         try:
             client = PolyClient(s)
             run_cycle(client, s)
         except Exception:  # noqa: BLE001
             log.exception("Run failed (--once) — exiting non-zero so the cron wrapper alerts.")
             raise SystemExit(1)
-        log.info("Single cycle complete.")
+        # Total wall-clock incl. auth — keep this comfortably under your cron interval, or a
+        # slow run overruns the next tick (flock then skips that cycle).
+        log.info("Single cycle complete in %.1fs.", time.perf_counter() - t0)
         return
 
     # --- forever-loop mode (local) ---
@@ -265,6 +268,7 @@ def main() -> None:
         raise SystemExit(2)
 
     while True:
+        t0 = time.perf_counter()
         try:
             run_cycle(client, s)
         except AuthError:
@@ -273,7 +277,7 @@ def main() -> None:
             raise SystemExit(3)
         except Exception:  # noqa: BLE001 - one bad cycle shouldn't kill the loop
             log.exception("Cycle failed (transient?) — continuing to next poll.")
-
+        log.info("Cycle done in %.1fs.", time.perf_counter() - t0)
         time.sleep(s.poll_interval_sec)
 
 
