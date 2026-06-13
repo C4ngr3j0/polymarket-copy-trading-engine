@@ -256,7 +256,7 @@ def main() -> None:
             raise SystemExit(1)
         # Total wall-clock incl. auth — keep this comfortably under your cron interval, or a
         # slow run overruns the next tick (flock then skips that cycle).
-        log.info("Single cycle complete in %.1fs.", time.perf_counter() - t0)
+        log.info("Single cycle complete in %.1f seconds.", time.perf_counter() - t0)
         return
 
     # --- forever-loop mode (local) ---
@@ -277,7 +277,7 @@ def main() -> None:
             raise SystemExit(3)
         except Exception:  # noqa: BLE001 - one bad cycle shouldn't kill the loop
             log.exception("Cycle failed (transient?) — continuing to next poll.")
-        log.info("Cycle done in %.1fs.", time.perf_counter() - t0)
+        log.info("Cycle done in %.1f seconds.", time.perf_counter() - t0)
         time.sleep(s.poll_interval_sec)
 
 
