@@ -31,7 +31,7 @@ import requests
 import config
 from src.data_api import fetch_positions
 from src import gates
-from src.wallet_history import fetch_activity, replay_deployment
+from src.wallet_history import fetch_activity, replay_deployment, resolve_wallet
 
 # --- verdict thresholds (tune after real output) ----------------------------
 MIN_ALLTIME_PNL = 0.0        # cheap-pass cut: drop net losers over their whole life
@@ -191,46 +191,69 @@ def print_table(rows: list[dict]) -> None:
 # Pipeline
 # --------------------------------------------------------------------------- #
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Find good Polymarket copy-trade targets.")
+    ap = argparse.ArgumentParser(description="Find / score Polymarket copy-trade targets.")
     ap.add_argument("--seed", type=int, default=100, help="top-N per leaderboard window")
-    ap.add_argument("--top", type=int, default=15, help="how many to report")
+    ap.add_argument("--top", type=int, default=15, help="how many to report (leaderboard mode)")
     ap.add_argument("--rest", type=float, default=0.7, help="seconds to rest between wallets")
+    ap.add_argument("--wallets", nargs="*", default=None,
+                    help="score THIS list (0x wallets or @usernames) instead of the leaderboard")
+    ap.add_argument("--file", default=None, help="file with one wallet/@username per line")
     a = ap.parse_args()
 
-    # 1. SEED ----------------------------------------------------------------
+    # 1. SEED: a user-provided list, or the profit leaderboard ----------------
+    given = list(a.wallets or [])
+    if a.file:
+        with open(a.file) as fh:
+            given += [ln.strip() for ln in fh if ln.strip() and not ln.startswith("#")]
+    list_mode = bool(given)
+
     seed: dict[str, dict] = {}
-    for window in ("7d", "30d"):
-        board = fetch_leaderboard(window, a.seed)
-        for row in board:
-            w = row.get("proxyWallet")
-            if not w:
+    if list_mode:
+        for raw in given:
+            try:
+                w = resolve_wallet(raw)
+            except SystemExit:
+                print(f"  skip (can't resolve): {raw}", file=sys.stderr)
                 continue
-            seed.setdefault(w, {"name": row.get("name") or row.get("pseudonym") or w[-6:]})
-        print(f"  seeded {len(board)} from {window} board", file=sys.stderr)
-    print(f"Seeded {len(seed)} unique wallets (top {a.seed} of 7d + 30d).\n", file=sys.stderr)
+            nm = raw.lstrip("@") if not raw.startswith("0x") else w[-6:]
+            seed.setdefault(w.lower(), {"name": nm})
+        print(f"Scoring your list of {len(seed)} wallets.\n", file=sys.stderr)
+    else:
+        for window in ("7d", "30d"):
+            board = fetch_leaderboard(window, a.seed)
+            for row in board:
+                w = row.get("proxyWallet")
+                if w:
+                    seed.setdefault(w.lower(),
+                                    {"name": row.get("name") or row.get("pseudonym") or w[-6:]})
+            print(f"  seeded {len(board)} from {window} board", file=sys.stderr)
+        print(f"Seeded {len(seed)} unique wallets (top {a.seed} of 7d + 30d).\n", file=sys.stderr)
 
     # 2. CHEAP PASS: long-term-P&L filter ------------------------------------
     survivors: list[tuple[str, dict]] = []
+    prerejects: list[tuple[str, dict]] = []
     for i, (w, info) in enumerate(seed.items(), 1):
-        series = fetch_user_pnl(w, "max")
-        alltime, age = pnl_all_time_and_age(series)
+        alltime, age = pnl_all_time_and_age(fetch_user_pnl(w, "max"))
         info["alltime"], info["age"] = alltime, age
         info["month"] = pnl_window_change(fetch_user_pnl(w, "1m"))
-        if alltime > MIN_ALLTIME_PNL:
-            survivors.append((w, info))
+        (survivors if alltime > MIN_ALLTIME_PNL else prerejects).append((w, info))
         if i % 10 == 0 or i == len(seed):
-            print(f"  cheap pass {i}/{len(seed)} ... {len(survivors)} profitable so far",
-                  file=sys.stderr)
+            print(f"  cheap pass {i}/{len(seed)} ... {len(survivors)} profitable", file=sys.stderr)
         time.sleep(a.rest)
-    print(f"\n{len(survivors)} of {len(seed)} are net-profitable all-time -> deep dive.\n",
+    print(f"\n{len(survivors)} of {len(seed)} net-profitable all-time -> deep dive.\n",
           file=sys.stderr)
 
-    # 3. DEEP PASS: copyability metrics --------------------------------------
+    # 3. DEEP PASS: copyability metrics (only on the profitable) -------------
     now = time.time()
     results: list[dict] = []
     for i, (w, info) in enumerate(survivors, 1):
         activity, _ = fetch_activity(config.DATA_API, w)
         positions = fetch_positions(config.DATA_API, w)
+        name = info["name"]
+        if activity:                       # prefer the real display name when we can get it
+            nm = activity[0].get("name") or activity[0].get("pseudonym")
+            if nm:
+                name = nm
         peak = replay_deployment(activity)["peak"]
         hold = median_hold_seconds(activity)
         tpd = trades_per_day(activity)
@@ -245,24 +268,31 @@ def main() -> None:
         days_since = (now - last_ts) / 86400.0 if last_ts else None
         roi = info["alltime"] / peak if peak > 0 else 0.0
         v, reason = verdict(hold, tpd, live, info["age"], days_since, peak)
-        results.append({"wallet": w, "name": info["name"], "alltime": info["alltime"],
+        results.append({"wallet": w, "name": name, "alltime": info["alltime"],
                         "month": info["month"], "age": info["age"], "peak": peak, "hold": hold,
                         "tpd": tpd, "live": live, "roi": roi, "verdict": v, "reason": reason})
-        print(f"  deep pass {i}/{len(survivors)}: {info['name'][:20]} -> {v}", file=sys.stderr)
+        print(f"  deep pass {i}/{len(survivors)}: {name[:20]} -> {v}", file=sys.stderr)
         time.sleep(a.rest)
 
-    # 4. REPORT --------------------------------------------------------------
-    keep = [r for r in results if r["verdict"] != "Reject"]
-    # Copy Candidates first, then Watch; within each, highest ROI first.
-    keep.sort(key=lambda r: (r["verdict"] != "Copy Candidate", -r["roi"]))
-    rejected = [r for r in results if r["verdict"] == "Reject"]
+    # In list mode, also show the net-unprofitable ones as explicit Rejects.
+    if list_mode:
+        for w, info in prerejects:
+            results.append({"wallet": w, "name": info["name"], "alltime": info["alltime"],
+                            "month": info["month"], "age": info["age"], "peak": 0.0, "hold": None,
+                            "tpd": 0.0, "live": 0, "roi": 0.0, "verdict": "Reject",
+                            "reason": "net-unprofitable all-time"})
 
-    print(f"\n=== TOP {a.top} COPY TARGETS (Copy Candidates first, then Watch; by ROI) ===\n")
-    print_table(keep[:a.top])
-    print(f"\n(ROI = all-time P&L / peak deployment = profit per $ risked. "
-          f"Watch = doing well but untested; Reject = churner/whale/inactive.)")
-    print(f"Filtered out: {len(seed) - len(survivors)} net-unprofitable, "
-          f"{len(rejected)} churners/whales/inactive. Vet the shortlist yourself before copying.")
+    # 4. REPORT --------------------------------------------------------------
+    order = {"Copy Candidate": 0, "Watch": 1, "Reject": 2}
+    results.sort(key=lambda r: (order.get(r["verdict"], 3), -r["roi"]))
+    shown = results if list_mode else [r for r in results if r["verdict"] != "Reject"][:a.top]
+
+    head = "YOUR LIST, SCORED" if list_mode else f"TOP {a.top} COPY TARGETS"
+    print(f"\n=== {head} (Copy Candidates first, then Watch, then Reject; by ROI) ===\n")
+    print_table(shown)
+    print(f"\n(ROI = all-time P&L / peak deployment. HOLD = median bet hold time = the key "
+          f"copyability signal, longer is better. Watch = untested; Reject = churner/whale/"
+          f"sub-scale/inactive/unprofitable.)")
 
 
 if __name__ == "__main__":
