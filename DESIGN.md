@@ -239,6 +239,50 @@ TARGET_WALLET=0x... DRY_RUN=true VERBOSE=true venv/bin/python run.py --once > /t
 5. **(minor) Suppress the benign SDK line** `Could not create api key` (call `derive_api_key`
    first instead of `create_or_derive_api_key`) — purely cosmetic.
 
+6. **`estimate_equity.py --claude` flag (future, optional).** The estimator currently produces a
+   mechanical `TARGET_EQUITY_USD` from the trade-replay anchors. Add an opt-in `--claude` flag that
+   feeds those anchors (peak deployment, current book, biggest position/buy/payout, history span) to
+   the Claude API for a judgment-based second opinion + rationale (e.g. weighting recency, spotting a
+   trader who just scaled up). Use the **cheapest capable model (Haiku-tier)** — the input is a
+   handful of numbers and it's run by hand occasionally, so token cost is trivial. Keep the mechanical
+   estimate the default; Claude is a human-facing cross-check, never in the trading loop.
+
+7. **Target-finder / "find the skilled operator" tool (future, bigger).** Polymarket's leaderboards
+   rank by **absolute P&L**, which just favors whoever started with the most money — it does NOT
+   surface *skill*. Worse, strong players **create fresh accounts to reset their stats**, so a great
+   trader can be a new, low-total-P&L account quietly crushing it (the *person* is the edge, not the
+   account). Goal: a tool that finds good copy targets by **skill, not absolute $**, and **detects a
+   known winner's NEW account fast** when they migrate. Candidate approaches: (a) rank candidates by
+   **ROI** (P&L vs deployed capital, via the same activity-replay) + win-rate + consistency, not
+   absolute P&L; (b) flag **recently-created accounts** that are growing fast with a high hit-rate;
+   (c) **behavioral fingerprinting** — a person's style (which markets, e.g. MLB O/U; bet-sizing
+   patterns; timing) is a signature; if a known account goes quiet and a new one appears trading the
+   same markets the same way, it's likely the same person; (d) (harder) trace on-chain funding links
+   between proxy wallets. Reuses the `/activity` replay machinery from `estimate_equity.py`.
+   **STATUS 2026-06-14:** BUILT (`find_targets.py`) incl. `--wallets`/`--file` list mode; (a) ROI/hold-time
+   ranking + (b) age flag done; (c)+(d) fingerprinting NOT built — needed because good targets (e.g.
+   Dropper) RESET accounts, so this is how you'd re-find a known operator's new account.
+
+8. **Start-flat cold-start mode (HIGH — wanted for slow holders).** Today, pointing the bot at a new
+   target BUYS their entire EXISTING book on cycle 1 — you inherit positions at TODAY's prices (Dropper's
+   Hormuz at 24¢ vs his 17¢ entry). Add an option to ignore the existing book and only mirror trades made
+   FROM when you start, so you enter at THEIR entry going forward. Needs a stored baseline of the target's
+   start-shares per asset (minimal state). Removes the inherit-late penalty for value/conviction holders.
+
+9. **Loop mode + systemd for fast polling.** Cron `--once` RE-AUTHENTICATES every run (~4s overhead) →
+   ~10s is the cron floor. For ~3s polling, run `python run.py` (forever-loop, auths ONCE) as a persistent
+   systemd service; make `POLL_INTERVAL_SEC` `.env`-overridable; re-add crash-alert/restart via systemd.
+   Do NOT poll <~3s: ~2–4 read req/s sustained risks rate-limits and the positions data is cached anyway.
+   Proper real-time = a websocket/push feed (bigger build).
+
+10. **Fetch only LIVE positions (efficiency, enables fast polling).** The bot pulls the target's WHOLE book
+    each cycle (~1,000 positions for a churner; ~10 paginated calls to act on ~10 live). Filtering
+    `/positions` to live-only cuts cycle time + API load ~10× — the real enabler of cheap fast polling.
+
+11. **Drawdown circuit breaker (risk control for scaling to $10k).** Halt (and/or flatten) trading if the
+    account falls below $X / drops Y% from a high-water mark, with a Telegram alert. Hard floor under a bad
+    streak as capital scales up; the only sane way to "ride" a volatile target.
+
 ---
 
 ## 8. Gotchas / lessons learned (do not re-learn the hard way)
