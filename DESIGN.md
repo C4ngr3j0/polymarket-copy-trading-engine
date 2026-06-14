@@ -283,6 +283,15 @@ TARGET_WALLET=0x... DRY_RUN=true VERBOSE=true venv/bin/python run.py --once > /t
     account falls below $X / drops Y% from a high-water mark, with a Telegram alert. Hard floor under a bad
     streak as capital scales up; the only sane way to "ride" a volatile target.
 
+12. **Self-trade isolation — trade your OWN bets in the same account without the bot touching them.**
+    Today the bot makes the account MATCH the target, so it would SELL any position the target doesn't
+    hold — including your own manual bets (that's why the rule is "use a dedicated copy-only account").
+    Add a way to place your own trades in the same account safely. Options: (a) an `.env` ignore-list of
+    conditionIds/markets the bot never buys or sells; or (b) the bot tracks which assets IT opened (per
+    target) and only ever manages THOSE, leaving anything it didn't open untouched (needs minimal state:
+    a set of bot-owned assets). Pairs naturally with the multi-target attribution-free model. Lets you
+    run the copy bot and your own (e.g. tweet-market) positions side-by-side in one wallet.
+
 ---
 
 ## 8. Gotchas / lessons learned (do not re-learn the hard way)
