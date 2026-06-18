@@ -87,7 +87,12 @@ def _multi_plan(client: PolyClient, s):
             return None
         target_books.append((tgt.k, tgt.label, pos))
 
-    mine = fetch_positions(s.data_api, s.funder)
+    try:
+        mine = fetch_positions(s.data_api, s.funder)
+    except Exception:  # noqa: BLE001
+        log.warning("My own positions read failed — skipping this cycle (no trades), "
+                    "retry next minute.")
+        return None
     book, per_target = strategy.build_combined_book(
         target_books, price_high=s.resolved_price_high, price_low=s.resolved_price_low,
     )
