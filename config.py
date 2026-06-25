@@ -94,6 +94,28 @@ RESOLVED_PRICE_HIGH = 0.98
 RESOLVED_PRICE_LOW = 0.02
 
 # ---------------------------------------------------------------------------
+# Self-trade isolation — markets the bot must NEVER touch (see src/filters.py)
+# ---------------------------------------------------------------------------
+# Lets you run YOUR OWN bets (e.g. an Elon/Trump tweet-count bot) in the SAME wallet
+# without this copy bot fighting them. Any position whose title/slug matches a rule is
+# removed from BOTH books before the strategy runs — never bought, never sold, never
+# counted in sizing; it just sits, untouched.
+#
+# A rule is an AND-group of substrings (joined by "+"); rules are separated by commas.
+# A position is ignored if it matches ANY rule (every term of that rule is in its
+# title + slug + eventSlug, case-insensitive). The tweet markets recur weekly with new
+# ids, but their title/slug always contains "tweet" + the person's name, so these
+# keyword rules auto-cover next week's markets with no upkeep. Override per-bot in .env
+# with IGNORE_MARKET_RULES. Empty string = filter OFF (bot touches everything).
+IGNORE_MARKET_RULES = "tweet+musk, tweet+elon, tweet+trump"
+
+# USDC to leave untouched for your OTHER bot(s) in this shared wallet. Subtracted from
+# the copy bot's bankroll (my_capital) before sizing, so it won't spend cash the tweet
+# bot needs. Single-target sizing only — in MULTI-target mode exposure is bounded by each
+# target's budget, not by my_capital, so size that down directly instead. 0 = no reserve.
+BANKROLL_RESERVE_USD = 0.0
+
+# ---------------------------------------------------------------------------
 # Bankroll & PERMANENT circuit breakers (never remove these)
 # ---------------------------------------------------------------------------
 # my_capital = cash + cost-basis of my LIVE positions + value of my RESOLVED

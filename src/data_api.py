@@ -25,6 +25,10 @@ class Position:
     end_date: str       # ISO date string (may be empty)
     redeemable: bool    # True once the market has resolved in this position's favor path
     raw: dict           # full original payload, in case more fields are needed
+    # Stable market identifiers used by the exclusion filter (src/filters.py). Default to
+    # "" so synthetic Positions (e.g. strategy.build_combined_book) don't have to set them.
+    slug: str = ""        # market slug, e.g. "of-elon-musk-tweets-between-may-3-and-may-10"
+    event_slug: str = ""  # parent event slug
 
     @classmethod
     def from_api(cls, d: dict) -> "Position":
@@ -46,6 +50,8 @@ class Position:
             end_date=str(d.get("endDate", "") or ""),
             redeemable=bool(d.get("redeemable", False)),
             raw=d,
+            slug=str(d.get("slug", "") or ""),
+            event_slug=str(d.get("eventSlug", "") or ""),
         )
 
 

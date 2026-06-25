@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from dotenv import load_dotenv
 
 import config
+from .filters import parse_rules
 
 
 class ConfigError(Exception):
@@ -65,6 +66,9 @@ class Settings:
     resolved_price_high: float
     resolved_price_low: float
     min_retained_upside: float
+    # self-trade isolation: markets to never touch + cash reserved for other bots
+    ignore_rules: tuple   # parsed IGNORE_MARKET_RULES (tuple of AND-groups), see filters.py
+    bankroll_reserve_usd: float
     # bankroll + circuit breakers
     bankroll_mode: str
     max_bankroll_usd: float
@@ -198,6 +202,10 @@ def load_settings() -> Settings:
         resolved_price_low=float(config.RESOLVED_PRICE_LOW),
         min_retained_upside=_env_float("MIN_RETAINED_UPSIDE",
                                        float(getattr(config, "MIN_RETAINED_UPSIDE", 0.0))),
+        ignore_rules=parse_rules(_env_str("IGNORE_MARKET_RULES",
+                                          str(getattr(config, "IGNORE_MARKET_RULES", "")))),
+        bankroll_reserve_usd=max(0.0, _env_float(
+            "BANKROLL_RESERVE_USD", float(getattr(config, "BANKROLL_RESERVE_USD", 0.0)))),
         bankroll_mode=str(config.BANKROLL_MODE),
         max_bankroll_usd=max_bankroll_usd,
         max_per_trade_usd=max_per_trade_usd,

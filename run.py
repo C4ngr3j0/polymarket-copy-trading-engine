@@ -26,7 +26,7 @@ from src.settings import load_settings, ConfigError
 from src.logsetup import get_logger
 from src.data_api import fetch_positions
 from src.polymarket import PolyClient, AuthError, BUY, SELL
-from src import strategy, gates
+from src import strategy, gates, filters
 
 log = get_logger()
 
@@ -41,12 +41,18 @@ def run_cycle(client: PolyClient, s) -> None:
 
 def _single_plan(client: PolyClient, s):
     """Original single-target path: size by realized-capital / one target's equity."""
-    target = fetch_positions(s.data_api, s.target_wallet)
-    mine = fetch_positions(s.data_api, s.funder)
+    target, t_ign = filters.partition(
+        fetch_positions(s.data_api, s.target_wallet), s.ignore_rules)
+    mine, m_ign = filters.partition(
+        fetch_positions(s.data_api, s.funder), s.ignore_rules)
+    _note_ignored("target", t_ign)
+    _note_ignored("self-held", m_ign)
     cash = client.get_cash_balance()
-    raw_capital = strategy.realized_capital(
+    # Reserve cash for any OTHER bot sharing this wallet (e.g. the tweet bot): subtract it
+    # before sizing so the copy bot won't spend USDC the other bot needs. Floored at 0.
+    raw_capital = max(0.0, strategy.realized_capital(
         mine, cash, price_high=s.resolved_price_high, price_low=s.resolved_price_low,
-    )
+    ) - s.bankroll_reserve_usd)
     my_capital = min(raw_capital, s.max_bankroll_usd)
 
     live_value = sum(
@@ -85,6 +91,8 @@ def _multi_plan(client: PolyClient, s):
             log.warning("Target %s (..%s) read failed — skipping this cycle (no trades), "
                         "retry next minute.", tgt.label, tgt.wallet[-6:])
             return None
+        pos, t_ign = filters.partition(pos, s.ignore_rules)
+        _note_ignored(f"{tgt.label}", t_ign)
         target_books.append((tgt.k, tgt.label, pos))
 
     try:
@@ -93,6 +101,8 @@ def _multi_plan(client: PolyClient, s):
         log.warning("My own positions read failed — skipping this cycle (no trades), "
                     "retry next minute.")
         return None
+    mine, m_ign = filters.partition(mine, s.ignore_rules)
+    _note_ignored("self-held", m_ign)
     book, per_target = strategy.build_combined_book(
         target_books, price_high=s.resolved_price_high, price_low=s.resolved_price_low,
     )
@@ -219,6 +229,17 @@ def _handle_sell(client: PolyClient, d) -> None:
 
 def _short(title: str, n: int = 48) -> str:
     return title if len(title) <= n else title[: n - 1] + "…"
+
+
+def _note_ignored(label: str, ignored) -> None:
+    """Log positions the exclusion filter removed (self-trade isolation), so it's visible
+    the bot is deliberately leaving them alone — never bought, sold, or counted in sizing."""
+    if not ignored:
+        return
+    titles = ", ".join(_short(p.title, 32) for p in ignored[:3])
+    more = f" (+{len(ignored) - 3} more)" if len(ignored) > 3 else ""
+    log.info("Ignoring %d %s position(s) [exclusion rules]: %s%s",
+             len(ignored), label, titles, more)
 
 
 def main() -> None:

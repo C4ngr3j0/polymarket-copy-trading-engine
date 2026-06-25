@@ -284,13 +284,19 @@ TARGET_WALLET=0x... DRY_RUN=true VERBOSE=true venv/bin/python run.py --once > /t
     streak as capital scales up; the only sane way to "ride" a volatile target.
 
 12. **Self-trade isolation — trade your OWN bets in the same account without the bot touching them.**
-    Today the bot makes the account MATCH the target, so it would SELL any position the target doesn't
-    hold — including your own manual bets (that's why the rule is "use a dedicated copy-only account").
-    Add a way to place your own trades in the same account safely. Options: (a) an `.env` ignore-list of
-    conditionIds/markets the bot never buys or sells; or (b) the bot tracks which assets IT opened (per
-    target) and only ever manages THOSE, leaving anything it didn't open untouched (needs minimal state:
-    a set of bot-owned assets). Pairs naturally with the multi-target attribution-free model. Lets you
-    run the copy bot and your own (e.g. tweet-market) positions side-by-side in one wallet.
+    ✅ DONE (keyword-rule variant of option (a)). The bot makes the account MATCH the target, so it would
+    SELL any position the target doesn't hold — including your own manual bets. Fix: a **keyword
+    exclusion filter** (`src/filters.py`) applied to BOTH the target's book and mine the moment they're
+    fetched (`run.py` `_single_plan`/`_multi_plan`), so excluded markets are invisible to the whole engine
+    — never bought (Step 4), never sold (Step 5), never counted in `realized_capital`. They just sit,
+    frozen. A rule is an AND-group of substrings matched against `title + slug + eventSlug`; a position is
+    excluded if it matches ANY rule. We chose keywords over an id list because the tweet markets **recur
+    weekly with new conditionIds** but always contain "tweet" + the person's name, so keywords auto-cover
+    next week's markets with zero upkeep. Config: `IGNORE_MARKET_RULES` (default
+    `tweet+musk, tweet+elon, tweet+trump`) and `BANKROLL_RESERVE_USD` (USDC left for the other bot,
+    subtracted from `my_capital` before single-target sizing). NOT done: the option-(b) "track what IT
+    opened" state model, and a multi-target cash reserve (multi sizing is budget-driven, not capital-driven
+    — size budgets down instead). Tests: `tests/test_filters.py`.
 
 ---
 
