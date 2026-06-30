@@ -37,7 +37,7 @@ def test_parse_rules_blank_is_empty():
 
 
 # ---- is_excluded ------------------------------------------------------------
-DEFAULT = filters.parse_rules("tweet+musk, tweet+elon, tweet+trump")
+DEFAULT = filters.parse_rules("tweet+musk, tweet+elon, tweet+trump, updown")
 
 
 def test_real_elon_tweet_markets_excluded():
@@ -60,6 +60,24 @@ def test_match_can_come_from_slug_only():
     # title doesn't say tweet, but the slug does — still caught
     p = pos("Weekly post count", slug="of-elon-musk-tweets-between-may-3-and-may-10")
     assert filters.is_excluded(p, DEFAULT) is True
+
+
+def test_crypto_updown_markets_excluded_all_timeframes():
+    # real titles/slugs from the Gamma API; "updown" in the slug catches every timeframe
+    for title, slug in [
+        ("Bitcoin Up or Down - July 1, 5:30PM-5:35PM ET", "btc-updown-5m-1782941400"),
+        ("Ethereum Up or Down - July 1, 5:30PM-5:45PM ET", "eth-updown-15m-1782941400"),
+        ("Hyperliquid Up or Down - July 1, 5:25PM-5:30PM ET", "hype-updown-5m-1782941100"),
+        ("Solana Up or Down - July 1, 5:20PM-5:25PM ET", "sol-updown-5m-1782940800"),
+    ]:
+        assert filters.is_excluded(pos(title, slug=slug), DEFAULT) is True
+
+
+def test_crypto_only_5m_rule_distinguishes_timeframe():
+    # the "updown-5m" rule must catch 5m but NOT 15m (substring "updown-5m" not in "updown-15m")
+    only5m = filters.parse_rules("updown-5m")
+    assert filters.is_excluded(pos("BTC", slug="btc-updown-5m-1782941400"), only5m) is True
+    assert filters.is_excluded(pos("BTC", slug="btc-updown-15m-1782941400"), only5m) is False
 
 
 def test_normal_markets_not_excluded():

@@ -107,7 +107,13 @@ RESOLVED_PRICE_LOW = 0.02
 # ids, but their title/slug always contains "tweet" + the person's name, so these
 # keyword rules auto-cover next week's markets with no upkeep. Override per-bot in .env
 # with IGNORE_MARKET_RULES. Empty string = filter OFF (bot touches everything).
-IGNORE_MARKET_RULES = "tweet+musk, tweet+elon, tweet+trump"
+#
+# Default rules cover two other bots sharing this wallet:
+#   tweet+musk / tweet+elon / tweet+trump  -> the Elon/Trump tweet-count bot
+#   updown                                 -> the crypto "Up or Down" bot. Every such market
+#       (BTC/ETH/SOL/... at 5m/15m/1h/...) has slug "<coin>-updown-<tf>-<ts>", so "updown"
+#       catches them all. To ignore ONLY the 5-minute ones instead, use "updown-5m".
+IGNORE_MARKET_RULES = "tweet+musk, tweet+elon, tweet+trump, updown"
 
 # USDC to leave untouched for your OTHER bot(s) in this shared wallet. Subtracted from
 # the copy bot's bankroll (my_capital) before sizing, so it won't spend cash the tweet
