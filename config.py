@@ -9,24 +9,12 @@ and funder address live in `.env` (see .env.example). This file is safe to commi
 # Who to copy
 # ---------------------------------------------------------------------------
 # The target's Polymarket PROXY wallet address (0x...). This is NOT the username.
-# How to find it for @lovelystuff: open https://polymarket.com/@lovelystuff , then
+# How to find it for a trader @example: open https://polymarket.com/@example, then
 # either read the address from the profile/share URL, or click through to one of
 # their trades on Polygonscan. Paste the 0x... address below.
+# (Wallet addresses redacted for the public release — supply your own target.)
 
-#surfandturf
-#TARGET_WALLET = "0x0000000000000000000000000000000000000001"
-
-#lovelystuff
-#TARGET_WALLET = "0x0000000000000000000000000000000000000004"
-
-#newdogbeginning
-#TARGET_WALLET = "0x0000000000000000000000000000000000000005"
-
-#Latina
-#TARGET_WALLET = "0x0000000000000000000000000000000000000002"
-
-#brightshieldd
-TARGET_WALLET = "0x0000000000000000000000000000000000000003"
+TARGET_WALLET = "0x0000000000000000000000000000000000000000"
 
 # ---------------------------------------------------------------------------
 # Target's total net worth (cash + positions) — YOUR estimate, in USD

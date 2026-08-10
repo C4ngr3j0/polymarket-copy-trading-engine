@@ -11,10 +11,9 @@ not built. `README.md` is the operator guide; `DEPLOY.md` is the server setup; t
 
 A Python bot that **mirrors one target Polymarket wallet's positions**, scaled to a small
 bankroll by **portfolio weight**, using a **target-vs-holdings** model. It runs once a minute
-via cron on a server, in an allowed region (Polymarket geoblocks the US/UK).
+via cron on a server in a jurisdiction where Polymarket permits trading.
 
-- Owner is in **Chile** (allowed region). Trading account is an **email/Google "Magic"**
-  Polymarket account.
+- Trading account is an **email/Google "Magic"** Polymarket account.
 - Each running bot copies **one** target into **one** account. Running several = several bots,
   one folder/account each.
 
@@ -131,9 +130,11 @@ so a price swing alone never opens a gap (no cap-churn, no single-position blind
 - **Running hotter:** the target's cash isn't visible via the API, and live-only normalization
   fully deploys the bankroll across live positions — so you end up *more* invested than the
   target. (RUNUP-blocked positions are the exception: you hold cash instead of chasing them.)
-- **Geoblock:** Polymarket blocks **order placement** from the US/UK (CFTC). Reads work
-  anywhere; only POST /order returns HTTP 403 "Trading restricted in your region." Fix = host
-  in an allowed region (we use AWS São Paulo). Do NOT VPN-spoof a blocked region.
+- **Regional restrictions:** Polymarket blocks **order placement** from certain jurisdictions
+  (e.g. US/UK, per CFTC rules). Reads work anywhere; only POST /order returns HTTP 403
+  "Trading restricted in your region." The bot must therefore run from a permitted
+  jurisdiction (this deployment: AWS São Paulo). Circumventing the restriction (e.g. via
+  VPN) is against the platform's terms and is not done here — host where trading is allowed.
 
 ---
 
@@ -306,7 +307,7 @@ TARGET_WALLET=0x... DRY_RUN=true VERBOSE=true venv/bin/python run.py --once > /t
   "1"; the V2 server rejects every order with `order_version_mismatch`. We migrated to
   **`py-clob-client-v2`**. It logs a harmless `status=400 Could not create api key` per run (it
   creates-then-derives the key) — not an error.
-- **Geoblock** is by server region (US/UK blocked). Host in an allowed region (São Paulo).
+- **Regional restrictions** apply by server region. Host where trading is permitted (São Paulo).
 - **Slippage gate must use the LIVE order-book midpoint**, not the Data API `curPrice` — they
   diverge (seen: API said 0.74 while the book mid was 0.625/0.835). For the same reason,
   `_handle_buy` ALSO re-checks the decided/extreme filter (≤2¢/≥98¢) against the live mid — the
@@ -327,7 +328,7 @@ TARGET_WALLET=0x... DRY_RUN=true VERBOSE=true venv/bin/python run.py --once > /t
   use the deposit wallet flow`, HTTP 400 on every order; `grep -c Placed` = 0). Polymarket
   changed wallet-creation to a new "deposit wallet" (Relay/EIP-7702) flow that
   `py-clob-client-v2` doesn't support yet (open issues #51–#74). **Only accounts created
-  BEFORE that change work** (e.g. the-trading-account, Jan 2026). No config/signature_type/funder tweak
+  BEFORE that change work** (accounts created up to ~Jan 2026). No config/signature_type/funder tweak
   fixes it; a manual web trade doesn't either. Implication: the multi-bot plan needs *old*
   accounts — you cannot spin up fresh ones. Watch the SDK issues for new-flow support.
 - **A target's idle cash is NOT publicly readable** (verified). On-chain `balanceOf` of the
@@ -342,13 +343,13 @@ TARGET_WALLET=0x... DRY_RUN=true VERBOSE=true venv/bin/python run.py --once > /t
 
 ## 9. Developing on this
 
-- Local env: conda env `polymarket` (Python). Tests: `python -m pytest -q` (23 tests, no network).
+- Local env: conda env `polymarket` (Python). Tests: `python -m pytest -q` (71 tests, no network).
 - **Git convention:** committed `config.py` always has `DRY_RUN=True`; the server's real
   `DRY_RUN` lives in its `.env` (uncommitted). Never commit `DRY_RUN=false`. `.sh` files are
   forced to LF via `.gitattributes` (CRLF breaks bash on Linux).
 - Workflow: edit + commit + push on the dev machine → `git pull` on the server. Revert:
   `git restore .`.
-- Repo: github.com/C4ngr3j0/polymarket-copytrader (private). Deployment: AWS São Paulo,
-  `~/Polymarket/CopyTraders/Bot1`, t3.micro + 2 GB swap, cron every minute. See DEPLOY.md.
+- Repo: github.com/C4ngr3j0/polymarket-copy-trading-engine. Deployment: AWS São Paulo,
+  t3.micro + 2 GB swap, cron every minute. See DEPLOY.md.
 - When changing decision logic, **add/adjust tests in `tests/test_strategy.py`** — that's the
   safety net for this real-money code.
